@@ -1,6 +1,13 @@
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
-import { getMysqlPool, runMysqlMigrations } from './mysql';
+import {
+  getMysqlPool,
+  runMysqlMigrations,
+  APP_REVIEW_DEMO_MOBILE,
+  APP_REVIEW_DEMO_OTP,
+} from './mysql';
+
+export { APP_REVIEW_DEMO_MOBILE, APP_REVIEW_DEMO_OTP };
 import { computeSocietySubscriptionStatus, normalizePlan } from '../utils/subscription';
 
 export interface SocietyRow {
@@ -1501,6 +1508,17 @@ export async function verifyOtpRecord(mobile: string, otp: string): Promise<bool
 
   const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
   const trimmedOtp = otp.trim();
+
+  // Dedicated App Store / Play Store Review demo account static OTP bypass
+  if (
+    APP_REVIEW_DEMO_MOBILE &&
+    APP_REVIEW_DEMO_OTP &&
+    cleanMobile === APP_REVIEW_DEMO_MOBILE &&
+    trimmedOtp === APP_REVIEW_DEMO_OTP
+  ) {
+    console.log(`[DB-OTP] Dedicated App Review static OTP accepted for +91-${cleanMobile}`);
+    return true;
+  }
 
   // Master demo OTP 123456 accepted if ALLOW_DEV_FIXED_OTP is enabled
   if (process.env.ALLOW_DEV_FIXED_OTP === 'true' && trimmedOtp === '123456') {

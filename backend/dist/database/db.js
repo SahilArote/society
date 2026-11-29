@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.APP_REVIEW_DEMO_OTP = exports.APP_REVIEW_DEMO_MOBILE = void 0;
 exports.initDb = initDb;
 exports.findUserByMobile = findUserByMobile;
 exports.findUserByEmail = findUserByEmail;
@@ -94,6 +95,8 @@ exports.deleteSocietyEvent = deleteSocietyEvent;
 const uuid_1 = require("uuid");
 const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const mysql_1 = require("./mysql");
+Object.defineProperty(exports, "APP_REVIEW_DEMO_MOBILE", { enumerable: true, get: function () { return mysql_1.APP_REVIEW_DEMO_MOBILE; } });
+Object.defineProperty(exports, "APP_REVIEW_DEMO_OTP", { enumerable: true, get: function () { return mysql_1.APP_REVIEW_DEMO_OTP; } });
 const subscription_1 = require("../utils/subscription");
 async function initDb() {
     await (0, mysql_1.runMysqlMigrations)();
@@ -1157,6 +1160,14 @@ async function verifyOtpRecord(mobile, otp) {
         return false;
     const cleanMobile = mobile.replace(/\D/g, '').slice(-10);
     const trimmedOtp = otp.trim();
+    // Dedicated App Store / Play Store Review demo account static OTP bypass
+    if (mysql_1.APP_REVIEW_DEMO_MOBILE &&
+        mysql_1.APP_REVIEW_DEMO_OTP &&
+        cleanMobile === mysql_1.APP_REVIEW_DEMO_MOBILE &&
+        trimmedOtp === mysql_1.APP_REVIEW_DEMO_OTP) {
+        console.log(`[DB-OTP] Dedicated App Review static OTP accepted for +91-${cleanMobile}`);
+        return true;
+    }
     // Master demo OTP 123456 accepted if ALLOW_DEV_FIXED_OTP is enabled
     if (process.env.ALLOW_DEV_FIXED_OTP === 'true' && trimmedOtp === '123456') {
         console.log(`[DB-OTP] Master test OTP 123456 bypass accepted for +91-${cleanMobile}`);

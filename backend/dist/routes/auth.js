@@ -111,14 +111,24 @@ router.post('/resident/send-otp', async (req, res) => {
                 }
             }
         }
+        const isDemoReviewAccount = Boolean(db_1.APP_REVIEW_DEMO_MOBILE && db_1.APP_REVIEW_DEMO_OTP && cleanMobile === db_1.APP_REVIEW_DEMO_MOBILE);
         const isProduction = process.env.NODE_ENV === 'production';
-        const otp = isProduction || process.env.ALLOW_DEV_FIXED_OTP !== 'true'
-            ? (0, smsService_1.generateSecureOtp)(6)
-            : '123456';
+        const otp = isDemoReviewAccount
+            ? db_1.APP_REVIEW_DEMO_OTP
+            : isProduction || process.env.ALLOW_DEV_FIXED_OTP !== 'true'
+                ? (0, smsService_1.generateSecureOtp)(6)
+                : '123456';
         const otpId = `otp_${(0, uuid_1.v4)().slice(0, 8)}`;
         await (0, db_1.saveOtpRecord)(otpId, cleanMobile, otp);
-        // Send real DLT SMS
-        const smsResult = await (0, smsService_1.sendDltOtpSms)(cleanMobile, otp);
+        // Send real DLT SMS (skip SMS gateway dispatch for dedicated App Review demo account)
+        const smsResult = isDemoReviewAccount
+            ? {
+                success: true,
+                messageId: 'app-review-demo',
+                messageTemplate: 'App Review static OTP bypass',
+                renderedMessage: `${otp} is your static App Review demo OTP for NexGate.`,
+            }
+            : await (0, smsService_1.sendDltOtpSms)(cleanMobile, otp);
         // High-visibility test log in server console (PM2 logs)
         console.log(`\n======================================================================`);
         console.log(`[AUTH-OTP] >>> MOBILE: +91-${cleanMobile} | OTP CODE: [ ${otp} ] <<<`);

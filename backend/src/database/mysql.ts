@@ -4,8 +4,15 @@ import path from 'path';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
+import { computeSocietySubscriptionStatus } from '../utils/subscription';
 
 dotenv.config();
+
+// Dedicated App Store / Play Store Review demo resident (single non-personal test number only).
+// Override APP_REVIEW_DEMO_MOBILE="" in production env to disable without code changes.
+const rawDemoMobile = (process.env.APP_REVIEW_DEMO_MOBILE ?? '9999911111').replace(/\D/g, '').slice(-10);
+export const APP_REVIEW_DEMO_MOBILE = rawDemoMobile.length === 10 ? rawDemoMobile : '';
+export const APP_REVIEW_DEMO_OTP = (process.env.APP_REVIEW_DEMO_OTP ?? '123456').trim();
 
 let connectionPool: mysql.Pool | null = null;
 
@@ -278,8 +285,148 @@ export async function runMysqlMigrations() {
     await seedMysqlData(pool);
     // Seed Maintenance & Direct UPI Defaults
     await seedMaintenanceDefaults(pool);
+    // Ensure dedicated App Store Review demo resident & flat exist in an active society
+    await ensureAppReviewDemoAccount(pool);
   } catch (err: any) {
     console.error('[MySQL] Migration error:', err.message);
+  }
+}
+
+export async function ensureAppReviewDemoAccount(pool: mysql.Pool) {
+  if (!APP_REVIEW_DEMO_MOBILE || !APP_REVIEW_DEMO_OTP) {
+    return;
+  }
+
+  try {
+    // 1. Pick an active, non-suspended society so /resident/send-otp never hits SUBSCRIPTION_SUSPENDED
+    const [societies]: any = await pool.query(
+      `SELECT id, name, plan_name, max_devices, subscription_status, subscription_expires_at, trial_ends_at, status, created_at
+       FROM societies
+       WHERE UPPER(COALESCE(status, 'ACTIVE')) != 'INACTIVE'
+       ORDER BY (id = 'soc_greengate') DESC, created_at ASC`
+    );
+
+    const activeSociety = (societies || []).find((s: any) => !computeSocietySubscriptionStatus(s).isSuspended);
+    let societyId: string = activeSociety?.id || '';
+    let societyName: string = activeSociety?.name || 'NexGate Demo Residency';
+
+    if (!societyId) {
+      societyId = 'soc_apple_review';
+      await pool.query(
+        `INSERT INTO societies (
+          id, name, address, city, state, pincode, subscription_status, subscription_expires_at, status
+        ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', '2099-12-31 23:59:59', 'ACTIVE')
+        ON DUPLICATE KEY UPDATE
+          subscription_status = 'ACTIVE',
+          subscription_expires_at = '2099-12-31 23:59:59',
+          status = 'ACTIVE'`,
+        [
+          societyId,
+          societyName,
+          'Demo Tower, Tech Park Road',
+          'Pune',
+          'Maharashtra',
+          '411001',
+        ]
+      );
+      await pool.query(
+        `INSERT IGNORE INTO gates (id, society_id, name, location, status)
+         VALUES ('gate_apple_review', ?, 'Main Gate', 'Main Entrance', 'OPERATIONAL')`,
+        [societyId]
+      );
+    }
+
+    // 2. Ensure dedicated App Review resident user exists and stays ACTIVE in a non-suspended society
+    const [existingUsers]: any = await pool.query(
+      `SELECT id, society_id, status FROM users WHERE mobile = ? LIMIT 1`,
+      [APP_REVIEW_DEMO_MOBILE]
+    );
+
+    let demoUserId = 'res_apple_review';
+    let targetSocietyId = societyId;
+    let targetSocietyName = societyName;
+
+    if (existingUsers.length > 0) {
+      demoUserId = existingUsers[0].id;
+      const existingSoc = (societies || []).find((s: any) => s.id === existingUsers[0].society_id);
+      const existingSocHealthy = Boolean(existingSoc && !computeSocietySubscriptionStatus(existingSoc).isSuspended);
+      if (existingSocHealthy) {
+        targetSocietyId = existingSoc.id;
+        targetSocietyName = existingSoc.name || targetSocietyName;
+      }
+
+      await pool.query(
+        `UPDATE users SET status = 'ACTIVE', role = 'RESIDENT', society_id = ? WHERE id = ?`,
+        [targetSocietyId, demoUserId]
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO users (id, name, mobile, email, password_hash, pin_hash, role, society_id, status)
+         VALUES (?, 'Apple Review Demo', ?, 'appreview@nexgate.co.in', NULL, NULL, 'RESIDENT', ?, 'ACTIVE')`,
+        [demoUserId, APP_REVIEW_DEMO_MOBILE, targetSocietyId]
+      );
+    }
+
+    // 3. Ensure a demo flat is assigned to the App Review user
+    const [existingFlats]: any = await pool.query(
+      `SELECT id FROM flats WHERE resident_id = ? AND society_id = ? LIMIT 1`,
+      [demoUserId, targetSocietyId]
+    );
+
+    let demoFlatId: string = existingFlats[0]?.id || '';
+    if (!demoFlatId) {
+      const candidateFlatId = `flat_apple_review_${targetSocietyId}`.slice(0, 64);
+      await pool.query(
+        `INSERT INTO flats (id, society_id, flat_number, wing, floor, resident_id)
+         VALUES (?, ?, 'DEMO-101', 'Demo Wing', 1, ?)
+         ON DUPLICATE KEY UPDATE resident_id = VALUES(resident_id)`,
+        [candidateFlatId, targetSocietyId, demoUserId]
+      );
+      const [refetchedFlats]: any = await pool.query(
+        `SELECT id FROM flats WHERE resident_id = ? AND society_id = ? LIMIT 1`,
+        [demoUserId, targetSocietyId]
+      );
+      demoFlatId = refetchedFlats[0]?.id || candidateFlatId;
+    }
+
+    // 4. Ensure merchant UPI config & a sample unpaid maintenance invoice exist without overwriting live society settings
+    await pool.query(
+      `INSERT IGNORE INTO society_payment_configs (
+        id, society_id, merchant_vpa, merchant_name, bank_name, account_number_masked, ifsc_code
+      ) VALUES (?, ?, 'nexgate.demo@icici', ?, 'ICICI Bank', '•••• •••• •••• 4589', 'ICIC0001234')`,
+      [`spc_${targetSocietyId}`.slice(0, 64), targetSocietyId, targetSocietyName]
+    );
+
+    const [existingInvoices]: any = await pool.query(
+      `SELECT id FROM maintenance_invoices WHERE flat_id = ? LIMIT 1`,
+      [demoFlatId]
+    );
+    if (existingInvoices.length === 0) {
+      const cleanFlatSuffix = demoFlatId.replace(/[^a-zA-Z0-9]/g, '').slice(-12);
+      const invId = `inv_apprev_${cleanFlatSuffix}`.slice(0, 64);
+      const invNum = `INV-APPREV-${cleanFlatSuffix}`.slice(0, 64);
+      const refId = `NXG-APPREV-${cleanFlatSuffix}`.slice(0, 64);
+      const breakdown = JSON.stringify([
+        { title: 'Maintenance', amount: 2000 },
+        { title: 'Sinking fund', amount: 300 },
+        { title: 'Parking', amount: 200 },
+      ]);
+
+      await pool.query(
+        `INSERT IGNORE INTO maintenance_invoices (
+          id, society_id, flat_id, resident_id, invoice_number,
+          billing_period, due_date, total_amount, paid_amount, status,
+          breakdown_json, reference_id
+        ) VALUES (?, ?, ?, ?, ?, 'Nov 2026', '2026-12-10', 2500.00, 0.00, 'UNPAID', ?, ?)`,
+        [invId, targetSocietyId, demoFlatId, demoUserId, invNum, breakdown, refId]
+      );
+    }
+
+    console.log(
+      `[MySQL] App Review demo account ready: +91-${APP_REVIEW_DEMO_MOBILE} (society: ${targetSocietyId}, flat: ${demoFlatId})`
+    );
+  } catch (err: any) {
+    console.warn('[MySQL] App Review demo account initialization notice:', err.message);
   }
 }
 
