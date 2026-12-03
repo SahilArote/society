@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:nexgate_resident_app/core/theme/app_theme.dart';
 import 'package:nexgate_resident_app/features/community/lost_found_detail_screen.dart';
 import 'package:nexgate_resident_app/features/community/lost_found_tab.dart';
 import 'package:nexgate_resident_app/features/community/report_item_screen.dart';
@@ -169,6 +170,7 @@ void main() {
         'authorId': 'res_other_01',
         'authorName': 'Other Neighbor',
         'authorFlat': 'Flat B-204',
+        'authorPhone': '+91-9999911111',
         'type': 'LOST',
         'title': 'Lost Parcel Box',
         'description': 'Left near Lobby',
@@ -202,7 +204,7 @@ void main() {
       (WidgetTester tester) async {
     await seedResident();
 
-    await tester.pumpWidget(const MaterialApp(home: ReportItemScreen()));
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const ReportItemScreen()));
     await tester.pumpAndSettle();
 
     expect(find.text('I agree to NexGate Community Guidelines'), findsOneWidget);
@@ -229,7 +231,11 @@ void main() {
 
     final ownItem = LostFoundModel.fromJson(serverLostFoundItems[1]);
     await tester.pumpWidget(
-      MaterialApp(key: const ValueKey('own_post'), home: LostFoundDetailScreen(item: ownItem)),
+      MaterialApp(
+        key: const ValueKey('own_post'),
+        theme: AppTheme.lightTheme,
+        home: LostFoundDetailScreen(item: ownItem),
+      ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Report Post'), findsNothing);
@@ -237,7 +243,11 @@ void main() {
 
     final otherItem = LostFoundModel.fromJson(serverLostFoundItems[0]);
     await tester.pumpWidget(
-      MaterialApp(key: const ValueKey('other_post'), home: LostFoundDetailScreen(item: otherItem)),
+      MaterialApp(
+        key: const ValueKey('other_post'),
+        theme: AppTheme.lightTheme,
+        home: LostFoundDetailScreen(item: otherItem),
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -293,7 +303,7 @@ void main() {
       (WidgetTester tester) async {
     await seedResident(initialBlocked: ['res_other_01']);
 
-    await tester.pumpWidget(const MaterialApp(home: LostFoundTab()));
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const LostFoundTab()));
     await tester.pumpAndSettle();
 
     // Blocked neighbor post must not appear; own post appears
@@ -318,5 +328,73 @@ void main() {
       isTrue,
     );
     expect(StorageService.getBlockedUserIds(), isEmpty);
+  });
+
+  testWidgets('Posted By Resident card and Call button render horizontally without vertical wrapping under AppTheme',
+      (WidgetTester tester) async {
+    await seedResident();
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final itemWithPhone = LostFoundModel(
+      id: 'lf_demo_bag',
+      societyId: 'soc_alpha',
+      authorId: 'res_demo_01',
+      authorName: 'Apple Review Demo',
+      authorFlat: 'Flat Demo Wing - DEMO-101',
+      authorPhone: '+91-9999911111',
+      type: 'LOST',
+      title: 'bag',
+      description: 'black in colour',
+      category: 'Bags',
+      location: 'Main Gate',
+      incidentDate: DateTime(2026, 12, 3),
+      status: 'ACTIVE',
+      createdAt: DateTime(2026, 12, 3),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: LostFoundDetailScreen(item: itemWithPhone),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final nameFinder = find.text('Apple Review Demo');
+    final flatFinder = find.text('Flat Demo Wing - DEMO-101');
+    final callFinder = find.widgetWithText(ElevatedButton, 'Call');
+    expect(nameFinder, findsOneWidget);
+    expect(flatFinder, findsOneWidget);
+    expect(callFinder, findsOneWidget);
+
+    final nameSize = tester.getSize(nameFinder);
+    final flatSize = tester.getSize(flatFinder);
+    final callSize = tester.getSize(callFinder);
+    expect(nameSize.width, greaterThan(120));
+    expect(nameSize.height, lessThan(55));
+    expect(flatSize.width, greaterThan(120));
+    expect(flatSize.height, lessThan(55));
+    expect(callSize.width, lessThan(120));
+
+    // Also verify ReportItemScreen inline Camera & Gallery buttons do not expand to infinity
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: const ReportItemScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final cameraBtn = find.widgetWithText(ElevatedButton, 'Camera');
+    final galleryBtn = find.widgetWithText(OutlinedButton, 'Gallery');
+    await tester.ensureVisible(cameraBtn);
+    expect(tester.getSize(cameraBtn).width, lessThan(180));
+    expect(tester.getSize(galleryBtn).width, lessThan(180));
   });
 }

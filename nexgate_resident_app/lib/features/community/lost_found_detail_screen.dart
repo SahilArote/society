@@ -335,6 +335,7 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
             ),
             const SizedBox(height: 8),
             Container(
+              width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: Colors.white,
@@ -358,16 +359,22 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
                       children: [
                         Text(
                           _item.authorName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.primaryText),
                         ),
+                        const SizedBox(height: 2),
                         Text(
                           _item.authorFlat,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 12, color: AppColors.secondaryText),
                         ),
                       ],
                     ),
                   ),
-                  if (_item.authorPhone != null && _item.authorPhone!.isNotEmpty && !_isAuthor)
+                  if (_item.authorPhone != null && _item.authorPhone!.isNotEmpty && !_isAuthor) ...[
+                    const SizedBox(width: 12),
                     ElevatedButton.icon(
                       onPressed: () {
                         HapticHelper.mediumImpact();
@@ -379,10 +386,13 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
                         backgroundColor: const Color(0xFF0F172A),
                         foregroundColor: Colors.white,
                         elevation: 0,
+                        minimumSize: const Size(0, 36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -398,11 +408,14 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
                       icon: const Icon(Icons.flag_outlined, size: 16, color: Color(0xFFDC2626)),
                       label: const Text(
                         'Report Post',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFDC2626)),
                       ),
                       style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
                         side: const BorderSide(color: Color(0xFFFCA5A5)),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                     ),
@@ -414,11 +427,14 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
                       icon: const Icon(Icons.block_rounded, size: 16, color: Color(0xFF475569)),
                       label: const Text(
                         'Block Author',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
                       ),
                       style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
                         side: const BorderSide(color: AppColors.border),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                     ),

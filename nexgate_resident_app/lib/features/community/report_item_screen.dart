@@ -523,6 +523,8 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
                             label: const Text('Camera', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: AppColors.primaryBlue,
+                              minimumSize: const Size(0, 40),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
@@ -533,6 +535,8 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
                             icon: const Icon(Icons.photo_library_outlined, size: 16, color: AppColors.primaryBlue),
                             label: const Text('Gallery', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.primaryBlue)),
                             style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 40),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                               side: const BorderSide(color: AppColors.border),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
