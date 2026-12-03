@@ -11,6 +11,7 @@ import '../../models/lost_found_model.dart';
 import '../../services/api_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/dialer_service.dart';
+import 'widgets/ugc_moderation_sheets.dart';
 
 class LostFoundDetailScreen extends StatefulWidget {
   final LostFoundModel item;
@@ -31,9 +32,41 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
     _item = widget.item;
   }
 
+  @override
+  void didUpdateWidget(covariant LostFoundDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.id != widget.item.id ||
+        oldWidget.item.status != widget.item.status) {
+      _item = widget.item;
+    }
+  }
+
   bool get _isAuthor {
     final currentUserId = AuthService.currentUser.value?.id;
     return currentUserId != null && currentUserId == _item.authorId;
+  }
+
+  Future<void> _handleReportPost() async {
+    await showReportPostSheet(
+      context,
+      _item,
+      onUserBlocked: () async {
+        if (mounted) {
+          Navigator.pop(context, {'blockedUserId': _item.authorId});
+        }
+      },
+    );
+  }
+
+  Future<void> _handleBlockAuthor() async {
+    final blocked = await confirmAndBlockUser(
+      context,
+      userId: _item.authorId,
+      userName: _item.authorName,
+    );
+    if (blocked && mounted) {
+      Navigator.pop(context, {'blockedUserId': _item.authorId});
+    }
   }
 
   Future<void> _handleMarkResolved() async {
@@ -113,6 +146,42 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
       appBar: CustomAppBar(
         title: _item.title,
         showBack: true,
+        actions: !_isAuthor
+            ? [
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert_rounded, color: AppColors.primaryText),
+                  onSelected: (value) {
+                    if (value == 'report') {
+                      _handleReportPost();
+                    } else if (value == 'block') {
+                      _handleBlockAuthor();
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem<String>(
+                      value: 'report',
+                      child: Row(
+                        children: [
+                          Icon(Icons.flag_outlined, size: 18, color: Color(0xFFDC2626)),
+                          SizedBox(width: 8),
+                          Text('Report Post'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'block',
+                      child: Row(
+                        children: [
+                          Icon(Icons.block_rounded, size: 18, color: Color(0xFFDC2626)),
+                          SizedBox(width: 8),
+                          Text('Block Author'),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ]
+            : null,
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
@@ -318,6 +387,46 @@ class _LostFoundDetailScreenState extends State<LostFoundDetailScreen> {
               ),
             ),
             const SizedBox(height: 28),
+
+            // Community Safety Actions for other residents' posts
+            if (!_isAuthor) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _handleReportPost,
+                      icon: const Icon(Icons.flag_outlined, size: 16, color: Color(0xFFDC2626)),
+                      label: const Text(
+                        'Report Post',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFDC2626)),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFFFCA5A5)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _handleBlockAuthor,
+                      icon: const Icon(Icons.block_rounded, size: 16, color: Color(0xFF475569)),
+                      label: const Text(
+                        'Block Author',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: AppColors.border),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+            ],
 
             // Owner Action Buttons
             if (_isAuthor) ...[

@@ -2,6 +2,7 @@ import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { AuthUser } from '../types';
+import { isUserTokenRevoked } from '../middleware/auth';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'greengate_secret_jwt_key_2026_super_secure';
 
@@ -30,7 +31,10 @@ export function initSocketServer(server: HttpServer): SocketIOServer {
         return next(new Error('Authentication token required'));
       }
 
-      const decoded = jwt.verify(token as string, JWT_SECRET) as AuthUser;
+      const decoded = jwt.verify(token as string, JWT_SECRET) as AuthUser & { iat?: number };
+      if (isUserTokenRevoked(decoded.id, decoded.iat)) {
+        return next(new Error('Session revoked'));
+      }
       socket.data.user = decoded;
       next();
     } catch (err: any) {
@@ -68,18 +72,23 @@ export function initSocketServer(server: HttpServer): SocketIOServer {
       console.log(`[Socket] Auto-joined room registration:${regId}`);
     }
 
-    // Support client-sent join confirmation
+    // Support client-sent join confirmation (strictly scoped to caller's own verified identity)
     socket.on('join', (data: any) => {
-      if (data && data.residentId) {
-        socket.join(`resident:${data.residentId}`);
-        console.log(`[Socket] Explicit join confirmed for resident:${data.residentId}`);
+      if (data && data.residentId && String(data.residentId) === String(user.id)) {
+        socket.join(`resident:${user.id}`);
+        console.log(`[Socket] Explicit join confirmed for resident:${user.id}`);
+      } else if (data && data.residentId) {
+        console.warn(`[Socket Security] Blocked unauthorized room join attempt by ${user.id} for resident:${data.residentId}`);
       }
     });
 
     socket.on('join_registration', (regId: string) => {
-      if (regId && typeof regId === 'string') {
+      const ownRegId = (user as any).registrationId || user.id;
+      if (regId && typeof regId === 'string' && (regId === ownRegId || user.role === 'ADMIN')) {
         socket.join(`registration:${regId}`);
         console.log(`[Socket] Joined registration room registration:${regId}`);
+      } else if (regId) {
+        console.warn(`[Socket Security] Blocked unauthorized registration room join attempt by ${user.id}`);
       }
     });
 

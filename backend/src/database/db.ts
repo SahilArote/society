@@ -9,6 +9,8 @@ import {
 
 export { APP_REVIEW_DEMO_MOBILE, APP_REVIEW_DEMO_OTP };
 import { computeSocietySubscriptionStatus, normalizePlan } from '../utils/subscription';
+import { deleteStoredPhotoByUrl } from '../services/photoStorageService';
+import { revokeUserTokens } from '../middleware/auth';
 
 export interface SocietyRow {
   id: string;
@@ -186,8 +188,53 @@ export interface LostFoundItemRow {
   incidentDate: string;
   imageUrl?: string;
   status: 'ACTIVE' | 'RESOLVED' | 'CLOSED';
+  moderationStatus?: 'APPROVED' | 'HIDDEN' | 'REMOVED';
+  moderationReason?: string;
+  moderatedBy?: string;
+  moderatedAt?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface ContentReportRow {
+  id: string;
+  societyId: string;
+  targetType: 'LOST_FOUND' | 'USER';
+  targetId: string;
+  reportedUserId: string;
+  reporterId: string;
+  reason: string;
+  details?: string;
+  status: 'PENDING' | 'REVIEWED_DISMISSED' | 'CONTENT_REMOVED' | 'USER_SUSPENDED';
+  resolutionNotes?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface BlockedUserRow {
+  id: string;
+  societyId: string;
+  blockerId: string;
+  blockedUserId: string;
+  reason?: string;
+  createdAt: string;
+  blockedUserName?: string;
+  blockedUserFlat?: string;
+}
+
+export interface ModerationActionRow {
+  id: string;
+  societyId: string;
+  reportId?: string;
+  targetType: string;
+  targetId: string;
+  targetUserId?: string;
+  action: string;
+  reason?: string;
+  moderatorId: string;
+  createdAt: string;
 }
 
 export interface SocietyEventRow {
@@ -410,6 +457,27 @@ export async function getDefaultSociety(): Promise<SocietyRow | null> {
   const [rows]: any = await pool.query('SELECT * FROM societies ORDER BY created_at ASC LIMIT 1');
   if (!rows[0]) return null;
   return mapSocietyRow(rows[0]);
+}
+
+export async function findActiveSocietiesForRegistration(): Promise<Array<{
+  id: string;
+  name: string;
+  city?: string | null;
+  state?: string | null;
+}>> {
+  const pool = await getMysqlPool();
+  if (!pool) return [];
+  const [rows]: any = await pool.query(
+    `SELECT * FROM societies WHERE UPPER(COALESCE(status, 'ACTIVE')) != 'INACTIVE' ORDER BY (id = 'soc_greengate') DESC, created_at ASC`
+  );
+  return (rows || [])
+    .filter((r: any) => !computeSocietySubscriptionStatus(r).isSuspended)
+    .map((r: any) => ({
+      id: r.id,
+      name: r.name,
+      city: r.city || null,
+      state: r.state || null,
+    }));
 }
 
 export async function findAllSocietiesWithUsage(): Promise<any[]> {
@@ -2460,8 +2528,8 @@ export async function findAdminVisitorLogs(societyId: string, filter?: {
       normPurpose = 'guest';
     }
 
-    const resolvedPhoto = r.photoKey 
-      ? `/api/visitor-requests/${r.id}/photo` 
+    const resolvedPhoto = r.photoKey
+      ? `/api/visitor-requests/${r.id}/photo`
       : (r.photoUrl || undefined);
     const resolvedThumb = r.thumbUrl || resolvedPhoto;
 
@@ -2710,7 +2778,7 @@ export async function deleteVisitorLogByAdmin(societyId: string, requestId: stri
       if (otherReqs[0]?.cnt === 0) {
         await pool.query('DELETE FROM visitors WHERE id = ?', [visitorId]);
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   return true;
@@ -2733,7 +2801,7 @@ export async function deleteFlatByAdmin(societyId: string, flatId: string): Prom
     await pool.query('DELETE FROM visitor_requests WHERE flat_id = ? AND society_id = ?', [flatId, societyId]);
     await pool.query('DELETE FROM family_members WHERE flat_id = ?', [flatId]);
     await pool.query('DELETE FROM vehicles WHERE flat_id = ?', [flatId]);
-  } catch (_) {}
+  } catch (_) { }
 
   // Delete the flat
   const [res]: any = await pool.query('DELETE FROM flats WHERE id = ? AND society_id = ?', [flatId, societyId]);
@@ -2745,42 +2813,183 @@ export async function deleteFlatByAdmin(societyId: string, flatId: string): Prom
       if (otherFlats[0]?.cnt === 0) {
         await pool.query("UPDATE users SET flat_number = NULL WHERE id = ? AND role = 'RESIDENT'", [residentId]);
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   return res.affectedRows > 0;
+}
+
+export interface AccountDeletionResult {
+  deleted: boolean;
+  code?: 'USER_NOT_FOUND' | 'FORBIDDEN' | 'ROLE_RESTRICTED' | 'DB_UNAVAILABLE';
+  message?: string;
+}
+
+/**
+ * Permanently deletes a resident user's PII, household linkages, sessions,
+ * push tokens, and community posts inside a transaction while anonymizing
+ * financial/audit records (maintenance_invoices & maintenance_payments)
+ * so society accounting history remains intact.
+ */
+export async function deleteResidentAccount(
+  residentId: string,
+  expectedSocietyId?: string
+): Promise<AccountDeletionResult> {
+  const pool = await getMysqlPool();
+  if (!pool) {
+    return { deleted: false, code: 'DB_UNAVAILABLE', message: 'Database unavailable' };
+  }
+
+  const conn = await pool.getConnection();
+  let photoUrlsToDelete: string[] = [];
+  let deletedSocietyId = expectedSocietyId || '';
+
+  try {
+    await conn.beginTransaction();
+
+    const [users]: any = await conn.query(
+      'SELECT id, mobile, role, society_id, deleted_at FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+      [residentId]
+    );
+
+    if (!users || users.length === 0 || users[0].deleted_at) {
+      await conn.rollback();
+      return {
+        deleted: false,
+        code: 'USER_NOT_FOUND',
+        message: 'Resident account could not be found or was already deleted',
+      };
+    }
+
+    const userRow = users[0];
+    deletedSocietyId = userRow.society_id || deletedSocietyId;
+
+    if (expectedSocietyId && userRow.society_id && userRow.society_id !== expectedSocietyId) {
+      await conn.rollback();
+      return {
+        deleted: false,
+        code: 'FORBIDDEN',
+        message: 'Cannot delete an account outside your society scope',
+      };
+    }
+
+    if (String(userRow.role || '').toUpperCase() !== 'RESIDENT') {
+      await conn.rollback();
+      return {
+        deleted: false,
+        code: 'ROLE_RESTRICTED',
+        message: 'Administrator and guard accounts must be removed via society administration.',
+      };
+    }
+
+    const cleanMobile = String(userRow.mobile || '').replace(/\D/g, '').slice(-10);
+
+    // Collect Lost & Found uploaded images for best-effort storage cleanup after commit
+    try {
+      const [lfImages]: any = await conn.query(
+        'SELECT image_url FROM lost_found_items WHERE author_id = ? AND image_url IS NOT NULL',
+        [residentId]
+      );
+      photoUrlsToDelete = (lfImages || [])
+        .map((r: any) => r.image_url)
+        .filter((u: any) => typeof u === 'string' && u.length > 0);
+    } catch (_) { }
+
+    // 1. Preserve financial audit ledger anonymized (never cascade-delete payment/receipt history)
+    await conn.query('UPDATE maintenance_invoices SET resident_id = NULL WHERE resident_id = ?', [residentId]).catch(() => { });
+    await conn.query('UPDATE maintenance_payments SET resident_id = NULL WHERE resident_id = ?', [residentId]).catch(() => { });
+
+    // 2. Adjust event RSVP headcounts before removing registrations
+    try {
+      const [regs]: any = await conn.query(
+        "SELECT event_id, guest_count FROM event_registrations WHERE user_id = ? AND status = 'REGISTERED'",
+        [residentId]
+      );
+      for (const r of regs || []) {
+        await conn.query(
+          'UPDATE society_events SET registration_count = GREATEST(0, registration_count - ?) WHERE id = ?',
+          [Number(r.guest_count) || 1, r.event_id]
+        );
+      }
+      await conn.query('DELETE FROM event_registrations WHERE user_id = ?', [residentId]);
+    } catch (_) { }
+
+    // 3. Unlink flat and clean resident-owned personal tables
+    await conn.query('UPDATE flats SET resident_id = NULL WHERE resident_id = ?', [residentId]);
+    await conn.query('DELETE FROM visitor_requests WHERE resident_id = ?', [residentId]);
+    await conn.query('DELETE FROM visitor_invites WHERE resident_id = ?', [residentId]).catch(() => { });
+    await conn.query('DELETE FROM notifications WHERE recipient_id = ?', [residentId]);
+    await conn.query('DELETE FROM vehicles WHERE resident_id = ?', [residentId]).catch(() => { });
+
+    if (cleanMobile.length === 10) {
+      await conn.query(
+        `DELETE FROM family_members
+         WHERE resident_id = ?
+            OR RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '+', ''), '-', ''), 10) = ?`,
+        [residentId, cleanMobile]
+      ).catch(() => { });
+      await conn.query('DELETE FROM otp_records WHERE mobile = ?', [cleanMobile]).catch(() => { });
+      await conn.query('DELETE FROM resident_registrations WHERE mobile = ?', [cleanMobile]).catch(() => { });
+    } else {
+      await conn.query('DELETE FROM family_members WHERE resident_id = ?', [residentId]).catch(() => { });
+    }
+
+    // 4. Clean UGC posts, moderation flags, and blocks belonging to the deleted user
+    await conn.query('DELETE FROM content_reports WHERE reporter_user_id = ? OR reported_user_id = ?', [residentId, residentId]).catch(() => { });
+    await conn.query('DELETE FROM blocked_users WHERE blocker_user_id = ? OR blocked_user_id = ?', [residentId, residentId]).catch(() => { });
+    await conn.query('DELETE FROM lost_found_items WHERE author_id = ?', [residentId]).catch(() => { });
+
+    // 5. Purge push tokens & web push subscriptions
+    await conn.query('DELETE FROM fcm_tokens WHERE user_id = ?', [residentId]).catch(() => { });
+    await conn.query('DELETE FROM push_subscriptions WHERE user_id = ?', [residentId]).catch(() => { });
+
+    // 6. Delete user row so phone number can re-register cleanly in the future
+    const [delRes]: any = await conn.query('DELETE FROM users WHERE id = ?', [residentId]);
+
+    // 7. Record non-PII deletion audit entry
+    if (delRes.affectedRows > 0 && deletedSocietyId) {
+      await conn.query(
+        `INSERT INTO audit_logs (id, actor_id, actor_role, society_id, action, entity_type, entity_id, metadata)
+         VALUES (?, ?, 'SYSTEM', ?, 'ACCOUNT_DELETED', 'USER', ?, ?)`,
+        [
+          `audit_${uuidv4().slice(0, 12)}`,
+          residentId,
+          deletedSocietyId,
+          residentId,
+          JSON.stringify({ financialLedgerAnonymized: true }),
+        ]
+      ).catch(() => { });
+    }
+
+    await conn.commit();
+
+    if (delRes.affectedRows > 0) {
+      revokeUserTokens(residentId);
+      // Best-effort async cleanup of uploaded media
+      for (const imgUrl of photoUrlsToDelete) {
+        await deleteStoredPhotoByUrl(imgUrl).catch(() => { });
+      }
+      return { deleted: true };
+    }
+
+    return { deleted: false, code: 'USER_NOT_FOUND', message: 'Account not found' };
+  } catch (err: any) {
+    await conn.rollback().catch(() => { });
+    console.error('[DB] Transaction error during account deletion:', err?.message || err);
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 export async function deleteResidentByAdmin(societyId: string, residentId: string): Promise<boolean> {
   const pool = await getMysqlPool();
   if (!pool) return false;
 
-  // Check users table
-  const [users]: any = await pool.query(
-    "SELECT id FROM users WHERE id = ? AND society_id = ? AND role = 'RESIDENT'",
-    [residentId, societyId]
-  );
+  const result = await deleteResidentAccount(residentId, societyId);
+  if (result.deleted) return true;
 
-  if (users && users.length > 0) {
-    const uId = users[0].id;
-    // 1. Unlink flats
-    await pool.query('UPDATE flats SET resident_id = NULL WHERE resident_id = ? AND society_id = ?', [uId, societyId]);
-    // 2. Delete visitor requests
-    await pool.query('DELETE FROM visitor_requests WHERE resident_id = ?', [uId]);
-    // 3. Delete notifications
-    await pool.query('DELETE FROM notifications WHERE recipient_id = ?', [uId]);
-    // 4. Delete family members & vehicles
-    try {
-      await pool.query('DELETE FROM family_members WHERE resident_id = ?', [uId]);
-      await pool.query('DELETE FROM vehicles WHERE resident_id = ?', [uId]);
-      await pool.query('DELETE FROM push_subscriptions WHERE user_id = ?', [uId]);
-    } catch (_) {}
-    // 5. Delete user
-    const [res]: any = await pool.query('DELETE FROM users WHERE id = ? AND society_id = ?', [uId, societyId]);
-    return res.affectedRows > 0;
-  }
-
-  // Check family_members table
+  // Fallback for removing a dependent row stored solely in family_members table
   try {
     const [fam]: any = await pool.query(
       'SELECT id FROM family_members WHERE id = ? AND society_id = ?',
@@ -2790,7 +2999,7 @@ export async function deleteResidentByAdmin(societyId: string, residentId: strin
       const [res]: any = await pool.query('DELETE FROM family_members WHERE id = ? AND society_id = ?', [residentId, societyId]);
       return res.affectedRows > 0;
     }
-  } catch (_) {}
+  } catch (_) { }
 
   return false;
 }
@@ -3071,7 +3280,7 @@ export async function findInvitesByResident(residentId: string, societyId: strin
        WHERE society_id = ? AND status = 'ACTIVE' AND valid_until < NOW()`,
       [societyId]
     );
-  } catch (_) {}
+  } catch (_) { }
 
   const [rows]: any = await pool.query(
     `SELECT vi.*, f.flat_number as flatNumber, f.wing, u.name as residentName, u.mobile as residentPhone
@@ -3118,7 +3327,7 @@ export async function findInviteByCode(societyId: string, passCode: string): Pro
        WHERE society_id = ? AND status = 'ACTIVE' AND valid_until < NOW()`,
       [societyId]
     );
-  } catch (_) {}
+  } catch (_) { }
 
   const cleanCode = String(passCode).trim();
   const [rows]: any = await pool.query(
@@ -3514,8 +3723,63 @@ export async function ensureServicesAndCommunityTables(): Promise<void> {
         \`incident_date\` DATETIME NOT NULL,
         \`image_url\` TEXT DEFAULT NULL,
         \`status\` ENUM('ACTIVE', 'RESOLVED', 'CLOSED') NOT NULL DEFAULT 'ACTIVE',
+        \`moderation_status\` VARCHAR(20) NOT NULL DEFAULT 'APPROVED',
+        \`moderation_reason\` TEXT DEFAULT NULL,
+        \`moderated_by\` VARCHAR(64) DEFAULT NULL,
+        \`moderated_at\` DATETIME NULL DEFAULT NULL,
         \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         \`updated_at\` DATETIME NULL DEFAULT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderation_status VARCHAR(20) NOT NULL DEFAULT 'APPROVED'`).catch(() => {});
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderation_reason TEXT NULL DEFAULT NULL`).catch(() => {});
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderated_by VARCHAR(64) NULL DEFAULT NULL`).catch(() => {});
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderated_at DATETIME NULL DEFAULT NULL`).catch(() => {});
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`content_reports\` (
+        \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+        \`society_id\` VARCHAR(64) NOT NULL,
+        \`target_type\` VARCHAR(32) NOT NULL DEFAULT 'LOST_FOUND',
+        \`target_id\` VARCHAR(64) NOT NULL,
+        \`reported_user_id\` VARCHAR(64) NOT NULL,
+        \`reporter_user_id\` VARCHAR(64) NOT NULL,
+        \`reason\` VARCHAR(64) NOT NULL,
+        \`details\` TEXT DEFAULT NULL,
+        \`status\` VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+        \`resolution_notes\` TEXT DEFAULT NULL,
+        \`reviewed_by\` VARCHAR(64) DEFAULT NULL,
+        \`reviewed_at\` DATETIME NULL DEFAULT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`blocked_users\` (
+        \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+        \`society_id\` VARCHAR(64) NOT NULL,
+        \`blocker_user_id\` VARCHAR(64) NOT NULL,
+        \`blocked_user_id\` VARCHAR(64) NOT NULL,
+        \`reason\` VARCHAR(255) DEFAULT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_blocker_blocked (blocker_user_id, blocked_user_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`moderation_actions\` (
+        \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+        \`society_id\` VARCHAR(64) NOT NULL,
+        \`report_id\` VARCHAR(64) DEFAULT NULL,
+        \`target_type\` VARCHAR(32) NOT NULL,
+        \`target_id\` VARCHAR(64) NOT NULL,
+        \`target_user_id\` VARCHAR(64) DEFAULT NULL,
+        \`action\` VARCHAR(48) NOT NULL,
+        \`reason\` TEXT DEFAULT NULL,
+        \`moderator_id\` VARCHAR(64) NOT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
@@ -3611,7 +3875,7 @@ export async function getSocietyServices(
 ): Promise<SocietyServiceRow[]> {
   const pool = await getMysqlPool();
   if (!pool) {
-    let list = inMemoryServices.filter(s => s.societyId === societyId || s.societyId === 'soc_01');
+    let list = inMemoryServices.filter(s => s.societyId === societyId);
     if (params.type && params.type.toUpperCase() !== 'ALL') {
       const targetType = params.type.toUpperCase();
       list = list.filter(s => s.serviceType === targetType || (targetType === 'VENDORS' && s.serviceType === 'VENDOR') || (targetType === 'UTILITIES' && s.serviceType === 'UTILITY') || (targetType === 'STAFF' && s.serviceType === 'STAFF'));
@@ -3627,8 +3891,8 @@ export async function getSocietyServices(
   }
 
   await ensureServicesAndCommunityTables();
-  let sql = 'SELECT * FROM society_services WHERE (society_id = ? OR society_id = ?) ';
-  const values: any[] = [societyId, 'soc_01'];
+  let sql = 'SELECT * FROM society_services WHERE society_id = ? ';
+  const values: any[] = [societyId];
 
   if (params.type && params.type.toUpperCase() !== 'ALL') {
     let t = params.type.toUpperCase();
@@ -3674,10 +3938,13 @@ export async function getSocietyServices(
 export async function getSocietyServiceById(id: string, societyId: string): Promise<SocietyServiceRow | null> {
   const pool = await getMysqlPool();
   if (!pool) {
-    return inMemoryServices.find(s => s.id === id) || null;
+    return inMemoryServices.find(s => s.id === id && s.societyId === societyId) || null;
   }
   await ensureServicesAndCommunityTables();
-  const [rows]: any = await pool.query('SELECT * FROM society_services WHERE id = ? LIMIT 1', [id]);
+  const [rows]: any = await pool.query(
+    'SELECT * FROM society_services WHERE id = ? AND society_id = ? LIMIT 1',
+    [id, societyId]
+  );
   if (!rows || rows.length === 0) return null;
   const r = rows[0];
   return {
@@ -3751,7 +4018,7 @@ export async function createSocietyService(data: {
 export async function deleteSocietyService(id: string, societyId: string): Promise<boolean> {
   const pool = await getMysqlPool();
   if (!pool) {
-    const idx = inMemoryServices.findIndex(s => s.id === id);
+    const idx = inMemoryServices.findIndex(s => s.id === id && s.societyId === societyId);
     if (idx === -1) return false;
     inMemoryServices.splice(idx, 1);
     return true;
@@ -3768,11 +4035,38 @@ export async function deleteSocietyService(id: string, societyId: string): Promi
 
 export async function getLostFoundItems(
   societyId: string,
-  params: { type?: string; status?: string; search?: string } = {}
+  params: {
+    type?: string;
+    status?: string;
+    search?: string;
+    viewerUserId?: string;
+    viewerRole?: string;
+    includeModerated?: boolean;
+  } = {}
 ): Promise<LostFoundItemRow[]> {
+  const isResidentView =
+    !params.includeModerated &&
+    String(params.viewerRole || 'RESIDENT').toUpperCase() === 'RESIDENT';
+
   const pool = await getMysqlPool();
   if (!pool) {
-    let list = inMemoryLostFound.filter(i => i.societyId === societyId || i.societyId === 'soc_01');
+    let list = inMemoryLostFound.filter(i => i.societyId === societyId);
+    if (isResidentView) {
+      const blockedSet = new Set(
+        params.viewerUserId
+          ? inMemoryBlockedUsers
+              .filter(b => b.societyId === societyId && b.blockerId === params.viewerUserId)
+              .map(b => b.blockedUserId)
+          : []
+      );
+      list = list.filter(i => {
+        const mod = (i.moderationStatus || 'APPROVED').toUpperCase();
+        if (mod === 'HIDDEN' || mod === 'REMOVED') return false;
+        if (blockedSet.has(i.authorId)) return false;
+        if (suspendedInMemoryUserIds.has(i.authorId)) return false;
+        return true;
+      });
+    }
     if (params.type && params.type !== 'ALL') {
       list = list.filter(i => i.type.toUpperCase() === params.type!.toUpperCase());
     }
@@ -3787,8 +4081,18 @@ export async function getLostFoundItems(
   }
 
   await ensureServicesAndCommunityTables();
-  let sql = 'SELECT * FROM lost_found_items WHERE (society_id = ? OR society_id = ?) ';
-  const values: any[] = [societyId, 'soc_01'];
+  let sql = 'SELECT * FROM lost_found_items WHERE society_id = ? ';
+  const values: any[] = [societyId];
+
+  if (isResidentView) {
+    sql += "AND COALESCE(moderation_status, 'APPROVED') NOT IN ('HIDDEN', 'REMOVED') ";
+    sql += "AND author_id NOT IN (SELECT id FROM users WHERE society_id = ? AND UPPER(status) != 'ACTIVE') ";
+    values.push(societyId);
+    if (params.viewerUserId) {
+      sql += 'AND author_id NOT IN (SELECT blocked_user_id FROM blocked_users WHERE society_id = ? AND blocker_user_id = ?) ';
+      values.push(societyId, params.viewerUserId);
+    }
+  }
 
   if (params.type && params.type !== 'ALL') {
     sql += 'AND type = ? ';
@@ -3824,18 +4128,54 @@ export async function getLostFoundItems(
     incidentDate: r.incident_date,
     imageUrl: r.image_url,
     status: r.status,
+    moderationStatus: (r.moderation_status || 'APPROVED') as LostFoundItemRow['moderationStatus'],
+    moderationReason: r.moderation_reason || undefined,
+    moderatedBy: r.moderated_by || undefined,
+    moderatedAt: r.moderated_at || undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }));
 }
 
-export async function getLostFoundItemById(id: string, societyId: string): Promise<LostFoundItemRow | null> {
+export async function getLostFoundItemById(
+  id: string,
+  societyId: string,
+  options: { viewerUserId?: string; viewerRole?: string } = {}
+): Promise<LostFoundItemRow | null> {
+  const isResidentView = String(options.viewerRole || 'RESIDENT').toUpperCase() === 'RESIDENT';
   const pool = await getMysqlPool();
   if (!pool) {
-    return inMemoryLostFound.find(i => i.id === id) || null;
+    const item = inMemoryLostFound.find(i => i.id === id && i.societyId === societyId) || null;
+    if (!item) return null;
+    if (isResidentView) {
+      const mod = (item.moderationStatus || 'APPROVED').toUpperCase();
+      if (mod === 'HIDDEN' || mod === 'REMOVED') return null;
+      if (suspendedInMemoryUserIds.has(item.authorId)) return null;
+      if (
+        options.viewerUserId &&
+        inMemoryBlockedUsers.some(
+          b => b.societyId === societyId && b.blockerId === options.viewerUserId && b.blockedUserId === item.authorId
+        )
+      ) {
+        return null;
+      }
+    }
+    return item;
   }
   await ensureServicesAndCommunityTables();
-  const [rows]: any = await pool.query('SELECT * FROM lost_found_items WHERE id = ? LIMIT 1', [id]);
+  let sql = 'SELECT * FROM lost_found_items WHERE id = ? AND society_id = ? ';
+  const params: any[] = [id, societyId];
+  if (isResidentView) {
+    sql += "AND COALESCE(moderation_status, 'APPROVED') NOT IN ('HIDDEN', 'REMOVED') ";
+    sql += "AND author_id NOT IN (SELECT id FROM users WHERE society_id = ? AND UPPER(status) != 'ACTIVE') ";
+    params.push(societyId);
+    if (options.viewerUserId) {
+      sql += 'AND author_id NOT IN (SELECT blocked_user_id FROM blocked_users WHERE society_id = ? AND blocker_user_id = ?) ';
+      params.push(societyId, options.viewerUserId);
+    }
+  }
+  sql += 'LIMIT 1';
+  const [rows]: any = await pool.query(sql, params);
   if (!rows || rows.length === 0) return null;
   const r = rows[0];
   return {
@@ -3853,6 +4193,10 @@ export async function getLostFoundItemById(id: string, societyId: string): Promi
     incidentDate: r.incident_date,
     imageUrl: r.image_url,
     status: r.status,
+    moderationStatus: (r.moderation_status || 'APPROVED') as LostFoundItemRow['moderationStatus'],
+    moderationReason: r.moderation_reason || undefined,
+    moderatedBy: r.moderated_by || undefined,
+    moderatedAt: r.moderated_at || undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -3889,6 +4233,7 @@ export async function createLostFoundItem(data: {
     incidentDate,
     imageUrl: data.imageUrl,
     status: 'ACTIVE',
+    moderationStatus: 'APPROVED',
     createdAt: new Date().toISOString(),
   };
 
@@ -3917,7 +4262,7 @@ export async function updateLostFoundStatus(
 ): Promise<boolean> {
   const pool = await getMysqlPool();
   if (!pool) {
-    const item = inMemoryLostFound.find(i => i.id === id);
+    const item = inMemoryLostFound.find(i => i.id === id && i.societyId === societyId);
     if (!item) return false;
     if (!isAdmin && item.authorId !== authorId) return false;
     item.status = status;
@@ -3927,9 +4272,9 @@ export async function updateLostFoundStatus(
 
   await ensureServicesAndCommunityTables();
   const sql = isAdmin
-    ? `UPDATE lost_found_items SET status = ?, updated_at = NOW() WHERE id = ?`
-    : `UPDATE lost_found_items SET status = ?, updated_at = NOW() WHERE id = ? AND author_id = ?`;
-  const params = isAdmin ? [status, id] : [status, id, authorId];
+    ? `UPDATE lost_found_items SET status = ?, updated_at = NOW() WHERE id = ? AND society_id = ?`
+    : `UPDATE lost_found_items SET status = ?, updated_at = NOW() WHERE id = ? AND society_id = ? AND author_id = ?`;
+  const params = isAdmin ? [status, id, societyId] : [status, id, societyId, authorId];
 
   const [result]: any = await pool.query(sql, params);
   return result.affectedRows > 0;
@@ -3943,7 +4288,7 @@ export async function deleteLostFoundItem(
 ): Promise<boolean> {
   const pool = await getMysqlPool();
   if (!pool) {
-    const idx = inMemoryLostFound.findIndex(i => i.id === id);
+    const idx = inMemoryLostFound.findIndex(i => i.id === id && i.societyId === societyId);
     if (idx === -1) return false;
     if (!isAdmin && inMemoryLostFound[idx].authorId !== authorId) return false;
     inMemoryLostFound.splice(idx, 1);
@@ -3952,9 +4297,9 @@ export async function deleteLostFoundItem(
 
   await ensureServicesAndCommunityTables();
   const sql = isAdmin
-    ? `DELETE FROM lost_found_items WHERE id = ?`
-    : `DELETE FROM lost_found_items WHERE id = ? AND author_id = ?`;
-  const params = isAdmin ? [id] : [id, authorId];
+    ? `DELETE FROM lost_found_items WHERE id = ? AND society_id = ?`
+    : `DELETE FROM lost_found_items WHERE id = ? AND society_id = ? AND author_id = ?`;
+  const params = isAdmin ? [id, societyId] : [id, societyId, authorId];
 
   const [result]: any = await pool.query(sql, params);
   return result.affectedRows > 0;
@@ -3972,7 +4317,7 @@ export async function getSocietyEvents(
   const pool = await getMysqlPool();
   if (!pool) {
     const now = new Date();
-    let list = inMemoryEvents.filter(e => e.societyId === societyId || e.societyId === 'soc_01');
+    let list = inMemoryEvents.filter(e => e.societyId === societyId);
     if (filter === 'upcoming') {
       list = list.filter(e => new Date(e.eventDate) >= now && e.status !== 'CANCELLED');
     } else if (filter === 'past') {
@@ -3999,9 +4344,9 @@ export async function getSocietyEvents(
            r.guest_count as user_guest_count
     FROM society_events e
     LEFT JOIN event_registrations r ON e.id = r.event_id AND r.user_id = ? AND r.status = 'REGISTERED'
-    WHERE (e.society_id = ? OR e.society_id = ?)
+    WHERE e.society_id = ?
   `;
-  const params: any[] = [userId || 'none', societyId, 'soc_01'];
+  const params: any[] = [userId || 'none', societyId];
 
   if (filter === 'upcoming') {
     sql += " AND e.event_date >= NOW() AND e.status != 'CANCELLED' ORDER BY e.event_date ASC";
@@ -4037,7 +4382,7 @@ export async function getSocietyEvents(
 export async function getSocietyEventById(id: string, societyId: string, userId?: string): Promise<SocietyEventRow | null> {
   const pool = await getMysqlPool();
   if (!pool) {
-    const e = inMemoryEvents.find(ev => ev.id === id);
+    const e = inMemoryEvents.find(ev => ev.id === id && ev.societyId === societyId);
     if (!e) return null;
     const reg = userId ? inMemoryEventRegistrations.find(r => r.eventId === id && r.userId === userId && r.status === 'REGISTERED') : undefined;
     return {
@@ -4054,8 +4399,8 @@ export async function getSocietyEventById(id: string, societyId: string, userId?
            r.guest_count as user_guest_count
     FROM society_events e
     LEFT JOIN event_registrations r ON e.id = r.event_id AND r.user_id = ? AND r.status = 'REGISTERED'
-    WHERE e.id = ? LIMIT 1
-  `, [userId || 'none', id]);
+    WHERE e.id = ? AND e.society_id = ? LIMIT 1
+  `, [userId || 'none', id, societyId]);
 
   if (!rows || rows.length === 0) return null;
   const r = rows[0];
@@ -4088,7 +4433,7 @@ export async function registerForEvent(
 ): Promise<{ success: boolean; error?: string; registration?: EventRegistrationRow }> {
   const pool = await getMysqlPool();
   if (!pool) {
-    const event = inMemoryEvents.find(e => e.id === eventId);
+    const event = inMemoryEvents.find(e => e.id === eventId && e.societyId === user.societyId);
     if (!event) return { success: false, error: 'Event not found' };
     if (event.status === 'CANCELLED' || event.status === 'COMPLETED') {
       return { success: false, error: 'Event is no longer accepting registrations' };
@@ -4119,8 +4464,11 @@ export async function registerForEvent(
   }
 
   await ensureServicesAndCommunityTables();
-  // Check event exists & capacity
-  const [eventRows]: any = await pool.query('SELECT * FROM society_events WHERE id = ? LIMIT 1', [eventId]);
+  // Check event exists in caller's society & capacity
+  const [eventRows]: any = await pool.query(
+    'SELECT * FROM society_events WHERE id = ? AND society_id = ? LIMIT 1',
+    [eventId, user.societyId]
+  );
   if (!eventRows || eventRows.length === 0) {
     return { success: false, error: 'Event not found' };
   }
@@ -4260,7 +4608,7 @@ export async function updateSocietyEvent(
 ): Promise<boolean> {
   const pool = await getMysqlPool();
   if (!pool) {
-    const idx = inMemoryEvents.findIndex(e => e.id === id);
+    const idx = inMemoryEvents.findIndex(e => e.id === id && e.societyId === societyId);
     if (idx === -1) return false;
     inMemoryEvents[idx] = { ...inMemoryEvents[idx], ...data };
     return true;
@@ -4293,7 +4641,7 @@ export async function updateSocietyEvent(
 export async function deleteSocietyEvent(id: string, societyId: string): Promise<boolean> {
   const pool = await getMysqlPool();
   if (!pool) {
-    const idx = inMemoryEvents.findIndex(e => e.id === id);
+    const idx = inMemoryEvents.findIndex(e => e.id === id && e.societyId === societyId);
     if (idx === -1) return false;
     inMemoryEvents.splice(idx, 1);
     return true;
@@ -4302,4 +4650,839 @@ export async function deleteSocietyEvent(id: string, societyId: string): Promise
   await ensureServicesAndCommunityTables();
   const [res]: any = await pool.query('DELETE FROM society_events WHERE id = ? AND society_id = ?', [id, societyId]);
   return res.affectedRows > 0;
+}
+
+// -------------------------------------------------------------
+// 4. UGC MODERATION, CONTENT FILTERING & USER BLOCKING (GUIDELINE 1.2)
+// -------------------------------------------------------------
+
+export const ALLOWED_REPORT_REASONS = [
+  'SPAM',
+  'HARASSMENT',
+  'INAPPROPRIATE',
+  'SCAM_FRAUD',
+  'IMPERSONATION',
+  'OTHER',
+] as const;
+
+export const AUTO_HIDE_REPORT_THRESHOLD = 3;
+
+const OBJECTIONABLE_TERMS_REGEX =
+  /\b(fuck|fucking|shit|bitch|asshole|bastard|slut|whore|dickhead|motherfucker|madarchod|behenchod|bhosdike|chutiya|harami|kamina|rape|kill\s+yourself|kys|nude|porn|xxx)\b/i;
+const EXTERNAL_SPAM_LINK_REGEX =
+  /(https?:\/\/\S+|www\.\S+|bit\.ly\/\S+|t\.me\/\S+|wa\.me\/\S+)/i;
+const REPEATED_CHAR_SPAM_REGEX = /(.)\1{9,}/;
+
+const inMemoryContentReports: ContentReportRow[] = [];
+const inMemoryBlockedUsers: BlockedUserRow[] = [];
+const inMemoryModerationActions: ModerationActionRow[] = [];
+const suspendedInMemoryUserIds = new Set<string>();
+
+export function _resetCommunityModerationInMemoryState(): void {
+  inMemoryContentReports.length = 0;
+  inMemoryBlockedUsers.length = 0;
+  inMemoryModerationActions.length = 0;
+  suspendedInMemoryUserIds.clear();
+}
+
+export function _seedInMemoryLostFoundForTest(item: LostFoundItemRow): void {
+  const existingIdx = inMemoryLostFound.findIndex(i => i.id === item.id);
+  if (existingIdx >= 0) {
+    inMemoryLostFound[existingIdx] = item;
+  } else {
+    inMemoryLostFound.unshift(item);
+  }
+}
+
+export function validateUgcText(input: {
+  title: string;
+  description: string;
+  location?: string;
+}): { ok: boolean; code?: string; message?: string } {
+  const title = (input.title || '').trim();
+  const description = (input.description || '').trim();
+  const location = (input.location || '').trim();
+
+  if (title.length < 3 || title.length > 120) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Title must be between 3 and 120 characters.',
+    };
+  }
+  if (description.length < 5 || description.length > 1000) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Description must be between 5 and 1000 characters.',
+    };
+  }
+  if (input.location !== undefined && (location.length < 2 || location.length > 120)) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Location must be between 2 and 120 characters.',
+    };
+  }
+
+  const combined = `${title}\n${description}\n${location}`;
+  if (OBJECTIONABLE_TERMS_REGEX.test(combined)) {
+    return {
+      ok: false,
+      code: 'CONTENT_POLICY_VIOLATION',
+      message:
+        'Your post appears to contain abusive or objectionable language and cannot be published under NexGate Community Guidelines.',
+    };
+  }
+  if (EXTERNAL_SPAM_LINK_REGEX.test(combined)) {
+    return {
+      ok: false,
+      code: 'CONTENT_POLICY_VIOLATION',
+      message:
+        'External links and promotional URLs are not permitted in community Lost & Found posts.',
+    };
+  }
+  if (REPEATED_CHAR_SPAM_REGEX.test(combined)) {
+    return {
+      ok: false,
+      code: 'CONTENT_POLICY_VIOLATION',
+      message: 'Repeated-character spam is not allowed in community posts.',
+    };
+  }
+
+  return { ok: true };
+}
+
+export async function createContentReport(data: {
+  societyId: string;
+  targetType?: 'LOST_FOUND' | 'USER';
+  targetId: string;
+  reporterUserId: string;
+  reason: string;
+  details?: string;
+}): Promise<{
+  success: boolean;
+  statusCode?: number;
+  code?: string;
+  message?: string;
+  report?: ContentReportRow;
+  autoHidden?: boolean;
+  reportCount?: number;
+}> {
+  const targetType = (data.targetType || 'LOST_FOUND').toUpperCase() as 'LOST_FOUND' | 'USER';
+  const normalizedReason = String(data.reason || '').trim().toUpperCase();
+  if (!ALLOWED_REPORT_REASONS.includes(normalizedReason as any)) {
+    return {
+      success: false,
+      statusCode: 400,
+      code: 'INVALID_REASON',
+      message: `Report reason must be one of: ${ALLOWED_REPORT_REASONS.join(', ')}`,
+    };
+  }
+
+  const cleanDetails = data.details ? String(data.details).trim().slice(0, 1000) : undefined;
+  const pool = await getMysqlPool();
+
+  if (!pool) {
+    const post = inMemoryLostFound.find(
+      i => i.id === data.targetId && i.societyId === data.societyId
+    );
+    if (!post) {
+      return {
+        success: false,
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Reported post was not found in your society.',
+      };
+    }
+    if (post.authorId === data.reporterUserId) {
+      return {
+        success: false,
+        statusCode: 400,
+        code: 'CANNOT_REPORT_OWN_CONTENT',
+        message: 'You cannot report your own post.',
+      };
+    }
+    const existing = inMemoryContentReports.find(
+      r =>
+        r.societyId === data.societyId &&
+        r.targetType === targetType &&
+        r.targetId === data.targetId &&
+        r.reporterId === data.reporterUserId &&
+        r.status === 'PENDING'
+    );
+    if (existing) {
+      return {
+        success: false,
+        statusCode: 409,
+        code: 'DUPLICATE_REPORT',
+        message: 'You have already reported this post. Our moderation team is reviewing it.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const report: ContentReportRow = {
+      id: `rep_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+      societyId: data.societyId,
+      targetType,
+      targetId: data.targetId,
+      reportedUserId: post.authorId,
+      reporterId: data.reporterUserId,
+      reason: normalizedReason,
+      details: cleanDetails,
+      status: 'PENDING',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    inMemoryContentReports.unshift(report);
+
+    const distinctReporters = new Set(
+      inMemoryContentReports
+        .filter(
+          r =>
+            r.societyId === data.societyId &&
+            r.targetType === targetType &&
+            r.targetId === data.targetId &&
+            r.status === 'PENDING'
+        )
+        .map(r => r.reporterId)
+    );
+    const reportCount = distinctReporters.size;
+    let autoHidden = false;
+    if (reportCount >= AUTO_HIDE_REPORT_THRESHOLD && post.moderationStatus !== 'REMOVED' && post.moderationStatus !== 'HIDDEN') {
+      post.moderationStatus = 'HIDDEN';
+      post.moderationReason = 'Automatically hidden pending moderator review after multiple resident reports';
+      post.moderatedAt = nowIso;
+      autoHidden = true;
+      inMemoryModerationActions.unshift({
+        id: `mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+        societyId: data.societyId,
+        reportId: report.id,
+        targetType,
+        targetId: data.targetId,
+        targetUserId: post.authorId,
+        action: 'AUTO_HIDE_THRESHOLD',
+        reason: post.moderationReason,
+        moderatorId: 'system_threshold',
+        createdAt: nowIso,
+      });
+    }
+
+    return {
+      success: true,
+      report,
+      autoHidden,
+      reportCount,
+    };
+  }
+
+  await ensureServicesAndCommunityTables();
+
+  const [postRows]: any = await pool.query(
+    'SELECT id, society_id, author_id, moderation_status FROM lost_found_items WHERE id = ? AND society_id = ? LIMIT 1',
+    [data.targetId, data.societyId]
+  );
+  if (!postRows || postRows.length === 0) {
+    return {
+      success: false,
+      statusCode: 404,
+      code: 'NOT_FOUND',
+      message: 'Reported post was not found in your society.',
+    };
+  }
+
+  const post = postRows[0];
+  if (post.author_id === data.reporterUserId) {
+    return {
+      success: false,
+      statusCode: 400,
+      code: 'CANNOT_REPORT_OWN_CONTENT',
+      message: 'You cannot report your own post.',
+    };
+  }
+
+  const [dupRows]: any = await pool.query(
+    `SELECT id FROM content_reports
+     WHERE society_id = ? AND target_type = ? AND target_id = ? AND reporter_user_id = ? AND status = 'PENDING'
+     LIMIT 1`,
+    [data.societyId, targetType, data.targetId, data.reporterUserId]
+  );
+  if (dupRows && dupRows.length > 0) {
+    return {
+      success: false,
+      statusCode: 409,
+      code: 'DUPLICATE_REPORT',
+      message: 'You have already reported this post. Our moderation team is reviewing it.',
+    };
+  }
+
+  const reportId = `rep_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
+  await pool.query(
+    `INSERT INTO content_reports
+      (id, society_id, target_type, target_id, reported_user_id, reporter_user_id, reason, details, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+    [reportId, data.societyId, targetType, data.targetId, post.author_id, data.reporterUserId, normalizedReason, cleanDetails || null]
+  );
+
+  const [countRows]: any = await pool.query(
+    `SELECT COUNT(DISTINCT reporter_user_id) AS cnt
+     FROM content_reports
+     WHERE society_id = ? AND target_type = ? AND target_id = ? AND status = 'PENDING'`,
+    [data.societyId, targetType, data.targetId]
+  );
+  const reportCount = Number(countRows?.[0]?.cnt || 1);
+
+  let autoHidden = false;
+  if (
+    reportCount >= AUTO_HIDE_REPORT_THRESHOLD &&
+    String(post.moderation_status || 'APPROVED').toUpperCase() === 'APPROVED'
+  ) {
+    const autoReason = 'Automatically hidden pending moderator review after multiple resident reports';
+    await pool.query(
+      `UPDATE lost_found_items
+       SET moderation_status = 'HIDDEN', moderation_reason = ?, moderated_by = 'system_threshold', moderated_at = NOW(), updated_at = NOW()
+       WHERE id = ? AND society_id = ? AND COALESCE(moderation_status, 'APPROVED') = 'APPROVED'`,
+      [autoReason, data.targetId, data.societyId]
+    );
+    await pool.query(
+      `INSERT INTO moderation_actions (id, society_id, report_id, target_type, target_id, target_user_id, action, reason, moderator_id)
+       VALUES (?, ?, ?, ?, ?, ?, 'AUTO_HIDE_THRESHOLD', ?, 'system_threshold')`,
+      [`mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`, data.societyId, reportId, targetType, data.targetId, post.author_id, autoReason]
+    ).catch(() => {});
+    autoHidden = true;
+  }
+
+  // Notify society admins (best-effort)
+  const [adminRows]: any = await pool.query(
+    `SELECT id FROM users WHERE society_id = ? AND role = 'ADMIN' AND status = 'ACTIVE' AND deleted_at IS NULL`,
+    [data.societyId]
+  ).catch(() => [[]]);
+  for (const adm of adminRows || []) {
+    await createNotification({
+      id: `notif_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+      recipientId: adm.id,
+      type: 'UGC_REPORT',
+      title: 'Community Content Reported',
+      message: `A Lost & Found post was reported for ${normalizedReason}. Please review in Community Moderation.`,
+      relatedEntityId: reportId,
+    }).catch(() => {});
+  }
+
+  return {
+    success: true,
+    report: {
+      id: reportId,
+      societyId: data.societyId,
+      targetType,
+      targetId: data.targetId,
+      reportedUserId: post.author_id,
+      reporterId: data.reporterUserId,
+      reason: normalizedReason,
+      details: cleanDetails,
+      status: 'PENDING',
+      createdAt: new Date().toISOString(),
+    },
+    autoHidden,
+    reportCount,
+  };
+}
+
+export async function blockResidentUser(data: {
+  societyId: string;
+  blockerUserId: string;
+  blockedUserId: string;
+  reason?: string;
+}): Promise<{
+  success: boolean;
+  statusCode?: number;
+  code?: string;
+  message?: string;
+  alreadyBlocked?: boolean;
+}> {
+  if (data.blockerUserId === data.blockedUserId) {
+    return {
+      success: false,
+      statusCode: 400,
+      code: 'CANNOT_BLOCK_SELF',
+      message: 'You cannot block your own account.',
+    };
+  }
+
+  const cleanReason = data.reason ? String(data.reason).trim().slice(0, 255) : undefined;
+  const pool = await getMysqlPool();
+
+  if (!pool) {
+    const existing = inMemoryBlockedUsers.some(
+      b =>
+        b.societyId === data.societyId &&
+        b.blockerId === data.blockerUserId &&
+        b.blockedUserId === data.blockedUserId
+    );
+    if (!existing) {
+      const nowIso = new Date().toISOString();
+      const authorMeta = inMemoryLostFound.find(
+        i => i.societyId === data.societyId && i.authorId === data.blockedUserId
+      );
+      inMemoryBlockedUsers.unshift({
+        id: `blk_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+        societyId: data.societyId,
+        blockerId: data.blockerUserId,
+        blockedUserId: data.blockedUserId,
+        reason: cleanReason,
+        createdAt: nowIso,
+        blockedUserName: authorMeta?.authorName || 'Neighbor',
+        blockedUserFlat: authorMeta?.authorFlat || '',
+      });
+      inMemoryModerationActions.unshift({
+        id: `mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+        societyId: data.societyId,
+        targetType: 'USER',
+        targetId: data.blockedUserId,
+        targetUserId: data.blockedUserId,
+        action: 'USER_BLOCKED',
+        reason: cleanReason || 'Blocked by fellow resident',
+        moderatorId: data.blockerUserId,
+        createdAt: nowIso,
+      });
+    }
+    return { success: true, alreadyBlocked: existing };
+  }
+
+  await ensureServicesAndCommunityTables();
+
+  const [targetUsers]: any = await pool.query(
+    `SELECT id, society_id FROM users WHERE id = ? AND society_id = ? AND deleted_at IS NULL LIMIT 1`,
+    [data.blockedUserId, data.societyId]
+  );
+  if (!targetUsers || targetUsers.length === 0) {
+    return {
+      success: false,
+      statusCode: 404,
+      code: 'USER_NOT_FOUND',
+      message: 'Target resident was not found in your society.',
+    };
+  }
+
+  const [existingRows]: any = await pool.query(
+    `SELECT id FROM blocked_users WHERE blocker_user_id = ? AND blocked_user_id = ? LIMIT 1`,
+    [data.blockerUserId, data.blockedUserId]
+  );
+  const alreadyBlocked = Boolean(existingRows && existingRows.length > 0);
+  if (!alreadyBlocked) {
+    const blkId = `blk_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
+    await pool.query(
+      `INSERT IGNORE INTO blocked_users (id, society_id, blocker_user_id, blocked_user_id, reason)
+       VALUES (?, ?, ?, ?, ?)`,
+      [blkId, data.societyId, data.blockerUserId, data.blockedUserId, cleanReason || null]
+    );
+    await pool.query(
+      `INSERT INTO moderation_actions (id, society_id, target_type, target_id, target_user_id, action, reason, moderator_id)
+       VALUES (?, ?, 'USER', ?, ?, 'USER_BLOCKED', ?, ?)`,
+      [`mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`, data.societyId, data.blockedUserId, data.blockedUserId, cleanReason || 'Blocked by resident in Community feed', data.blockerUserId]
+    ).catch(() => {});
+
+    // Notify society admins so moderation team has visibility into abusive user blocks
+    const [adminRows]: any = await pool.query(
+      `SELECT id FROM users WHERE society_id = ? AND role = 'ADMIN' AND status = 'ACTIVE' AND deleted_at IS NULL`,
+      [data.societyId]
+    ).catch(() => [[]]);
+    for (const adm of adminRows || []) {
+      await createNotification({
+        id: `notif_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+        recipientId: adm.id,
+        type: 'UGC_BLOCK',
+        title: 'Resident Blocked a User',
+        message: 'A resident blocked another member in the Community feed. Review Community Moderation if needed.',
+        relatedEntityId: data.blockedUserId,
+      }).catch(() => {});
+    }
+  }
+
+  return { success: true, alreadyBlocked };
+}
+
+export async function unblockResidentUser(data: {
+  societyId: string;
+  blockerUserId: string;
+  blockedUserId: string;
+}): Promise<boolean> {
+  const pool = await getMysqlPool();
+  if (!pool) {
+    const idx = inMemoryBlockedUsers.findIndex(
+      b =>
+        b.societyId === data.societyId &&
+        b.blockerId === data.blockerUserId &&
+        b.blockedUserId === data.blockedUserId
+    );
+    if (idx === -1) return false;
+    inMemoryBlockedUsers.splice(idx, 1);
+    return true;
+  }
+
+  await ensureServicesAndCommunityTables();
+  const [res]: any = await pool.query(
+    `DELETE FROM blocked_users WHERE society_id = ? AND blocker_user_id = ? AND blocked_user_id = ?`,
+    [data.societyId, data.blockerUserId, data.blockedUserId]
+  );
+  return res.affectedRows > 0;
+}
+
+export async function getBlockedUsersForResident(
+  blockerUserId: string,
+  societyId: string
+): Promise<BlockedUserRow[]> {
+  const pool = await getMysqlPool();
+  if (!pool) {
+    return inMemoryBlockedUsers.filter(
+      b => b.societyId === societyId && b.blockerId === blockerUserId
+    );
+  }
+
+  await ensureServicesAndCommunityTables();
+  const [rows]: any = await pool.query(
+    `SELECT b.*, u.name AS blocked_user_name, f.flat_number AS blocked_user_flat
+     FROM blocked_users b
+     LEFT JOIN users u ON b.blocked_user_id = u.id
+     LEFT JOIN flats f ON f.resident_id = b.blocked_user_id AND f.society_id = b.society_id
+     WHERE b.society_id = ? AND b.blocker_user_id = ?
+     ORDER BY b.created_at DESC`,
+    [societyId, blockerUserId]
+  );
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    societyId: r.society_id,
+    blockerId: r.blocker_user_id,
+    blockedUserId: r.blocked_user_id,
+    reason: r.reason || undefined,
+    createdAt: r.created_at,
+    blockedUserName: r.blocked_user_name || 'Resident',
+    blockedUserFlat: r.blocked_user_flat || undefined,
+  }));
+}
+
+export async function getAdminContentReports(
+  societyId: string,
+  statusFilter?: string
+): Promise<any[]> {
+  const normalizedFilter = (statusFilter || '').trim().toUpperCase();
+  const pool = await getMysqlPool();
+  if (!pool) {
+    let list = inMemoryContentReports.filter(r => r.societyId === societyId);
+    if (normalizedFilter && normalizedFilter !== 'ALL') {
+      list = list.filter(r => r.status.toUpperCase() === normalizedFilter);
+    }
+    return list.map(r => {
+      const post = inMemoryLostFound.find(p => p.id === r.targetId);
+      return {
+        ...r,
+        postTitle: post?.title || 'Deleted Post',
+        postDescription: post?.description || '',
+        postType: post?.type || 'LOST',
+        postImageUrl: post?.imageUrl || null,
+        postModerationStatus: post?.moderationStatus || 'REMOVED',
+        reportedUserName: post?.authorName || 'Resident',
+        reportedUserFlat: post?.authorFlat || '',
+        reportedUserStatus: suspendedInMemoryUserIds.has(r.reportedUserId) ? 'SUSPENDED' : 'ACTIVE',
+        reporterName: r.reporterId,
+      };
+    });
+  }
+
+  await ensureServicesAndCommunityTables();
+  let sql = `
+    SELECT r.*,
+           lf.title AS post_title,
+           lf.description AS post_description,
+           lf.type AS post_type,
+           lf.image_url AS post_image_url,
+           COALESCE(lf.moderation_status, 'APPROVED') AS post_moderation_status,
+           ru.name AS reported_user_name,
+           ru.status AS reported_user_status,
+           COALESCE(rf.flat_number, lf.author_flat) AS reported_user_flat,
+           rep.name AS reporter_name,
+           repf.flat_number AS reporter_flat
+    FROM content_reports r
+    LEFT JOIN lost_found_items lf ON r.target_id = lf.id AND lf.society_id = r.society_id
+    LEFT JOIN users ru ON r.reported_user_id = ru.id
+    LEFT JOIN flats rf ON rf.resident_id = ru.id AND rf.society_id = r.society_id
+    LEFT JOIN users rep ON r.reporter_user_id = rep.id
+    LEFT JOIN flats repf ON repf.resident_id = rep.id AND repf.society_id = r.society_id
+    WHERE r.society_id = ?
+  `;
+  const params: any[] = [societyId];
+  if (normalizedFilter && normalizedFilter !== 'ALL') {
+    sql += ' AND UPPER(r.status) = ?';
+    params.push(normalizedFilter);
+  }
+  sql += ' ORDER BY (r.status = \'PENDING\') DESC, r.created_at DESC';
+
+  const [rows]: any = await pool.query(sql, params);
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    societyId: r.society_id,
+    targetType: r.target_type,
+    targetId: r.target_id,
+    reportedUserId: r.reported_user_id,
+    reporterId: r.reporter_user_id,
+    reason: r.reason,
+    details: r.details,
+    status: r.status,
+    resolutionNotes: r.resolution_notes,
+    reviewedBy: r.reviewed_by,
+    reviewedAt: r.reviewed_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    postTitle: r.post_title || 'Removed / Unavailable Post',
+    postDescription: r.post_description || '',
+    postType: r.post_type || 'LOST',
+    postImageUrl: r.post_image_url || null,
+    postModerationStatus: r.post_moderation_status || 'APPROVED',
+    reportedUserName: r.reported_user_name || 'Resident',
+    reportedUserFlat: r.reported_user_flat || '',
+    reportedUserStatus: r.reported_user_status || 'ACTIVE',
+    reporterName: r.reporter_name || 'Resident',
+    reporterFlat: r.reporter_flat || '',
+  }));
+}
+
+export async function resolveContentReportByAdmin(data: {
+  reportId: string;
+  societyId: string;
+  adminId: string;
+  action: 'DISMISS' | 'REMOVE_CONTENT' | 'SUSPEND_USER';
+  notes?: string;
+}): Promise<{
+  success: boolean;
+  statusCode?: number;
+  code?: string;
+  message?: string;
+  suspendedUserId?: string;
+}> {
+  const action = String(data.action || '').trim().toUpperCase() as
+    | 'DISMISS'
+    | 'REMOVE_CONTENT'
+    | 'SUSPEND_USER';
+  if (!['DISMISS', 'REMOVE_CONTENT', 'SUSPEND_USER'].includes(action)) {
+    return {
+      success: false,
+      statusCode: 400,
+      code: 'INVALID_ACTION',
+      message: 'Moderation action must be DISMISS, REMOVE_CONTENT, or SUSPEND_USER.',
+    };
+  }
+
+  const cleanNotes = data.notes ? String(data.notes).trim().slice(0, 1000) : undefined;
+  const pool = await getMysqlPool();
+
+  if (!pool) {
+    const report = inMemoryContentReports.find(
+      r => r.id === data.reportId && r.societyId === data.societyId
+    );
+    if (!report) {
+      return { success: false, statusCode: 404, code: 'NOT_FOUND', message: 'Report not found' };
+    }
+    const nowIso = new Date().toISOString();
+    const post = inMemoryLostFound.find(
+      p => p.id === report.targetId && p.societyId === data.societyId
+    );
+    let suspendedUserId: string | undefined;
+
+    if (action === 'DISMISS') {
+      report.status = 'REVIEWED_DISMISSED';
+      if (post && post.moderationStatus === 'HIDDEN') {
+        post.moderationStatus = 'APPROVED';
+        post.moderationReason = cleanNotes || 'Restored after moderator review';
+      }
+    } else if (action === 'REMOVE_CONTENT') {
+      if (post) {
+        post.moderationStatus = 'REMOVED';
+        post.moderationReason = cleanNotes || `Removed due to ${report.reason}`;
+        post.moderatedBy = data.adminId;
+        post.moderatedAt = nowIso;
+      }
+      for (const r of inMemoryContentReports) {
+        if (r.societyId === data.societyId && r.targetId === report.targetId && r.status === 'PENDING') {
+          r.status = 'CONTENT_REMOVED';
+          r.resolutionNotes = cleanNotes;
+          r.reviewedBy = data.adminId;
+          r.reviewedAt = nowIso;
+        }
+      }
+    } else if (action === 'SUSPEND_USER') {
+      if (post) {
+        post.moderationStatus = 'REMOVED';
+        post.moderationReason = cleanNotes || `Author suspended (${report.reason})`;
+      }
+      for (const p of inMemoryLostFound) {
+        if (p.societyId === data.societyId && p.authorId === report.reportedUserId) {
+          p.moderationStatus = 'REMOVED';
+        }
+      }
+      suspendedInMemoryUserIds.add(report.reportedUserId);
+      suspendedUserId = report.reportedUserId;
+      for (const r of inMemoryContentReports) {
+        if (r.societyId === data.societyId && r.reportedUserId === report.reportedUserId && r.status === 'PENDING') {
+          r.status = 'USER_SUSPENDED';
+          r.resolutionNotes = cleanNotes;
+          r.reviewedBy = data.adminId;
+          r.reviewedAt = nowIso;
+        }
+      }
+    }
+
+    report.resolutionNotes = cleanNotes;
+    report.reviewedBy = data.adminId;
+    report.reviewedAt = nowIso;
+    report.updatedAt = nowIso;
+
+    inMemoryModerationActions.unshift({
+      id: `mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+      societyId: data.societyId,
+      reportId: report.id,
+      targetType: report.targetType,
+      targetId: report.targetId,
+      targetUserId: report.reportedUserId,
+      action,
+      reason: cleanNotes || report.reason,
+      moderatorId: data.adminId,
+      createdAt: nowIso,
+    });
+
+    return { success: true, suspendedUserId };
+  }
+
+  await ensureServicesAndCommunityTables();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [repRows]: any = await conn.query(
+      `SELECT * FROM content_reports WHERE id = ? AND society_id = ? LIMIT 1 FOR UPDATE`,
+      [data.reportId, data.societyId]
+    );
+    if (!repRows || repRows.length === 0) {
+      await conn.rollback();
+      return { success: false, statusCode: 404, code: 'NOT_FOUND', message: 'Report not found' };
+    }
+    const report = repRows[0];
+    let suspendedUserId: string | undefined;
+
+    if (action === 'DISMISS') {
+      await conn.query(
+        `UPDATE content_reports
+         SET status = 'REVIEWED_DISMISSED', resolution_notes = ?, reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW()
+         WHERE id = ? AND society_id = ?`,
+        [cleanNotes || null, data.adminId, data.reportId, data.societyId]
+      );
+      await conn.query(
+        `UPDATE lost_found_items
+         SET moderation_status = 'APPROVED', moderation_reason = ?, moderated_by = ?, moderated_at = NOW(), updated_at = NOW()
+         WHERE id = ? AND society_id = ? AND moderation_status = 'HIDDEN'`,
+        [cleanNotes || 'Restored after moderator review', data.adminId, report.target_id, data.societyId]
+      );
+    } else if (action === 'REMOVE_CONTENT') {
+      const remReason = cleanNotes || `Removed due to policy violation (${report.reason})`;
+      await conn.query(
+        `UPDATE lost_found_items
+         SET moderation_status = 'REMOVED', moderation_reason = ?, moderated_by = ?, moderated_at = NOW(), updated_at = NOW()
+         WHERE id = ? AND society_id = ?`,
+        [remReason, data.adminId, report.target_id, data.societyId]
+      );
+      await conn.query(
+        `UPDATE content_reports
+         SET status = 'CONTENT_REMOVED', resolution_notes = ?, reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW()
+         WHERE society_id = ? AND target_id = ? AND status = 'PENDING'`,
+        [cleanNotes || remReason, data.adminId, data.societyId, report.target_id]
+      );
+    } else if (action === 'SUSPEND_USER') {
+      const suspReason = cleanNotes || `Account suspended due to repeated/severe policy violation (${report.reason})`;
+      await conn.query(
+        `UPDATE lost_found_items
+         SET moderation_status = 'REMOVED', moderation_reason = ?, moderated_by = ?, moderated_at = NOW(), updated_at = NOW()
+         WHERE author_id = ? AND society_id = ?`,
+        [suspReason, data.adminId, report.reported_user_id, data.societyId]
+      );
+      await conn.query(
+        `UPDATE users
+         SET status = 'SUSPENDED', token_valid_after = NOW(), updated_at = NOW()
+         WHERE id = ? AND society_id = ? AND UPPER(role) NOT IN ('ADMIN', 'SUPER_ADMIN')`,
+        [report.reported_user_id, data.societyId]
+      );
+      await conn.query(
+        `UPDATE content_reports
+         SET status = 'USER_SUSPENDED', resolution_notes = ?, reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW()
+         WHERE society_id = ? AND reported_user_id = ? AND status = 'PENDING'`,
+        [cleanNotes || suspReason, data.adminId, data.societyId, report.reported_user_id]
+      );
+      suspendedUserId = report.reported_user_id;
+    }
+
+    await conn.query(
+      `INSERT INTO moderation_actions (id, society_id, report_id, target_type, target_id, target_user_id, action, reason, moderator_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        `mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+        data.societyId,
+        report.id,
+        report.target_type,
+        report.target_id,
+        report.reported_user_id,
+        action,
+        cleanNotes || report.reason,
+        data.adminId,
+      ]
+    );
+
+    await conn.commit();
+
+    if (action === 'REMOVE_CONTENT' || action === 'SUSPEND_USER') {
+      await createNotification({
+        id: `notif_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+        recipientId: report.reported_user_id,
+        type: 'MODERATION_NOTICE',
+        title: action === 'SUSPEND_USER' ? 'Account Suspended' : 'Community Post Removed',
+        message:
+          cleanNotes ||
+          'Your community content violated NexGate Community Guidelines and has been moderated.',
+        relatedEntityId: report.target_id,
+      }).catch(() => {});
+    }
+
+    return { success: true, suspendedUserId };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function getModerationActions(
+  societyId: string,
+  limit: number = 50
+): Promise<ModerationActionRow[]> {
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const pool = await getMysqlPool();
+  if (!pool) {
+    return inMemoryModerationActions
+      .filter(a => a.societyId === societyId)
+      .slice(0, safeLimit);
+  }
+  await ensureServicesAndCommunityTables();
+  const [rows]: any = await pool.query(
+    `SELECT * FROM moderation_actions WHERE society_id = ? ORDER BY created_at DESC LIMIT ?`,
+    [societyId, safeLimit]
+  );
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    societyId: r.society_id,
+    reportId: r.report_id || undefined,
+    targetType: r.target_type,
+    targetId: r.target_id,
+    targetUserId: r.target_user_id || undefined,
+    action: r.action,
+    reason: r.reason || undefined,
+    moderatorId: r.moderator_id,
+    createdAt: r.created_at,
+  }));
 }

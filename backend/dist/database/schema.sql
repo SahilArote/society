@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS `users` (
   `role` ENUM('RESIDENT', 'GUARD', 'ADMIN', 'SUPER_ADMIN') NOT NULL,
   `society_id` VARCHAR(64) DEFAULT NULL,
   `status` VARCHAR(32) DEFAULT 'ACTIVE',
+  `deleted_at` DATETIME NULL DEFAULT NULL,
+  `token_valid_after` DATETIME NULL DEFAULT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NULL DEFAULT NULL,
   FOREIGN KEY (`society_id`) REFERENCES `societies`(`id`) ON DELETE CASCADE
@@ -301,6 +303,10 @@ CREATE TABLE IF NOT EXISTS `lost_found_items` (
   `incident_date` DATETIME NOT NULL,
   `image_url` TEXT DEFAULT NULL,
   `status` ENUM('ACTIVE', 'RESOLVED', 'CLOSED') NOT NULL DEFAULT 'ACTIVE',
+  `moderation_status` VARCHAR(20) NOT NULL DEFAULT 'APPROVED',
+  `moderation_reason` TEXT DEFAULT NULL,
+  `moderated_by` VARCHAR(64) DEFAULT NULL,
+  `moderated_at` DATETIME NULL DEFAULT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NULL DEFAULT NULL,
   FOREIGN KEY (`society_id`) REFERENCES `societies`(`id`) ON DELETE CASCADE,
@@ -441,7 +447,7 @@ CREATE TABLE IF NOT EXISTS `maintenance_payments` (
   `id` VARCHAR(64) NOT NULL PRIMARY KEY,
   `society_id` VARCHAR(64) NOT NULL,
   `invoice_id` VARCHAR(64) NOT NULL,
-  `resident_id` VARCHAR(64) NOT NULL,
+  `resident_id` VARCHAR(64) NULL,
   `flat_id` VARCHAR(64) NOT NULL,
   `amount` DECIMAL(10, 2) NOT NULL,
   `utr` VARCHAR(32) NOT NULL, -- 12-digit UPI transaction reference
@@ -455,7 +461,7 @@ CREATE TABLE IF NOT EXISTS `maintenance_payments` (
   `submitted_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (`society_id`) REFERENCES `societies`(`id`) ON DELETE CASCADE,
   FOREIGN KEY (`invoice_id`) REFERENCES `maintenance_invoices`(`id`) ON DELETE CASCADE,
-  FOREIGN KEY (`resident_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`resident_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
   FOREIGN KEY (`flat_id`) REFERENCES `flats`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -479,3 +485,49 @@ CREATE TABLE IF NOT EXISTS `bank_statement_entries` (
 CREATE INDEX idx_bank_stmt_soc_utr ON bank_statement_entries(society_id, utr);
 
 
+
+-- UGC Moderation & Abuse Prevention Tables (Apple Guideline 1.2)
+CREATE TABLE IF NOT EXISTS `content_reports` (
+  `id` VARCHAR(64) NOT NULL PRIMARY KEY,
+  `society_id` VARCHAR(64) NOT NULL,
+  `target_type` VARCHAR(32) NOT NULL DEFAULT 'LOST_FOUND',
+  `target_id` VARCHAR(64) NOT NULL,
+  `reported_user_id` VARCHAR(64) NOT NULL,
+  `reporter_user_id` VARCHAR(64) NOT NULL,
+  `reason` VARCHAR(64) NOT NULL,
+  `details` TEXT NULL,
+  `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+  `resolution_notes` TEXT NULL,
+  `reviewed_by` VARCHAR(64) NULL,
+  `reviewed_at` DATETIME NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_content_reports_society_status (society_id, status, created_at),
+  INDEX idx_content_reports_target (target_type, target_id),
+  INDEX idx_content_reports_reporter (reporter_user_id, target_type, target_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `blocked_users` (
+  `id` VARCHAR(64) NOT NULL PRIMARY KEY,
+  `society_id` VARCHAR(64) NOT NULL,
+  `blocker_user_id` VARCHAR(64) NOT NULL,
+  `blocked_user_id` VARCHAR(64) NOT NULL,
+  `reason` VARCHAR(255) NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_blocker_blocked (blocker_user_id, blocked_user_id),
+  INDEX idx_blocked_users_society (society_id, blocker_user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `moderation_actions` (
+  `id` VARCHAR(64) NOT NULL PRIMARY KEY,
+  `society_id` VARCHAR(64) NOT NULL,
+  `report_id` VARCHAR(64) NULL,
+  `target_type` VARCHAR(32) NOT NULL,
+  `target_id` VARCHAR(64) NOT NULL,
+  `target_user_id` VARCHAR(64) NULL,
+  `action` VARCHAR(48) NOT NULL,
+  `reason` TEXT NULL,
+  `moderator_id` VARCHAR(64) NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_moderation_actions_society (society_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

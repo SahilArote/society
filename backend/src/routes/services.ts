@@ -1,5 +1,5 @@
 import { Router, Response } from 'express';
-import { authenticateToken, AuthenticatedRequest, authorizeRoles } from '../middleware/auth';
+import { authenticateToken, AuthenticatedRequest, authorizeRoles, requireSocietyId } from '../middleware/auth';
 import {
   getSocietyServices,
   getSocietyServiceById,
@@ -17,7 +17,8 @@ router.get(
   authorizeRoles('RESIDENT', 'ADMIN', 'GUARD'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_01';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { type, category, search } = req.query;
 
       const services = await getSocietyServices(societyId, {
@@ -47,7 +48,8 @@ router.get(
   authorizeRoles('RESIDENT', 'ADMIN', 'GUARD'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_01';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { id } = req.params;
 
       const service = await getSocietyServiceById(id, societyId);
@@ -79,7 +81,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_01';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { name, category, serviceType, providerName, phone, alternatePhone, address, description, timing, rating, isVerified } = req.body;
 
       if (!name || !name.trim()) {
@@ -141,7 +144,8 @@ router.delete(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_01';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { id } = req.params;
       const deleted = await deleteSocietyService(id, societyId);
       if (!deleted) {

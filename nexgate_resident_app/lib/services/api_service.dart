@@ -69,6 +69,21 @@ class ApiService {
 
   static const Duration timeoutDuration = Duration(seconds: 15);
 
+  /// Optional HTTP client override for deterministic unit and widget tests.
+  @visibleForTesting
+  static http.Client? clientOverride;
+
+  static Future<http.Response> _withTimeout(Future<http.Response> request) {
+    return request.timeout(
+      timeoutDuration,
+      onTimeout: () => throw ApiException(
+        'Request timed out after 15 seconds. Please check your network connection.',
+        code: 'TIMEOUT',
+        statusCode: 408,
+      ),
+    );
+  }
+
 
 
   static Map<String, String> _headers({bool withAuth = true}) {
@@ -100,78 +115,37 @@ class ApiService {
 
 
   static Future<http.Response> _get(Uri uri, {Map<String, String>? headers}) {
-
-    return http.get(uri, headers: headers).timeout(
-
-      timeoutDuration,
-
-      onTimeout: () => throw ApiException(
-
-        'Request timed out after 15 seconds. Please check your network connection.',
-
-        code: 'TIMEOUT',
-
-        statusCode: 408,
-
-      ),
-
+    final client = clientOverride;
+    return _withTimeout(
+      client != null ? client.get(uri, headers: headers) : http.get(uri, headers: headers),
     );
-
   }
-
-
 
   static Future<http.Response> _post(Uri uri, {Map<String, String>? headers, Object? body}) {
-
-    return http.post(uri, headers: headers, body: body).timeout(
-
-      timeoutDuration,
-
-      onTimeout: () => throw ApiException(
-
-        'Request timed out after 15 seconds. Please check your network connection.',
-
-        code: 'TIMEOUT',
-
-        statusCode: 408,
-
-      ),
-
+    final client = clientOverride;
+    return _withTimeout(
+      client != null
+          ? client.post(uri, headers: headers, body: body)
+          : http.post(uri, headers: headers, body: body),
     );
-
   }
 
-
-
   static Future<http.Response> _patch(Uri uri, {Map<String, String>? headers, Object? body}) {
-    return http.patch(uri, headers: headers, body: body).timeout(
-      timeoutDuration,
-      onTimeout: () => throw ApiException(
-        'Request timed out after 15 seconds. Please check your network connection.',
-        code: 'TIMEOUT',
-        statusCode: 408,
-      ),
+    final client = clientOverride;
+    return _withTimeout(
+      client != null
+          ? client.patch(uri, headers: headers, body: body)
+          : http.patch(uri, headers: headers, body: body),
     );
   }
 
   static Future<http.Response> _delete(Uri uri, {Map<String, String>? headers, Object? body}) {
-
-    return http.delete(uri, headers: headers, body: body).timeout(
-
-      timeoutDuration,
-
-      onTimeout: () => throw ApiException(
-
-        'Request timed out after 15 seconds. Please check your network connection.',
-
-        code: 'TIMEOUT',
-
-        statusCode: 408,
-
-      ),
-
+    final client = clientOverride;
+    return _withTimeout(
+      client != null
+          ? client.delete(uri, headers: headers, body: body)
+          : http.delete(uri, headers: headers, body: body),
     );
-
   }
 
 
@@ -208,6 +182,13 @@ class ApiService {
 
       json = null;
 
+    }
+
+    final errMap = json is Map<String, dynamic> ? json['error'] as Map<String, dynamic>? : null;
+    final errCode = errMap?['code']?.toString();
+
+    if (response.statusCode == 403 && (errCode == 'SESSION_REVOKED' || errCode == 'UNAUTHORIZED')) {
+      AuthService.handleUnauthorized();
     }
 
 
@@ -317,6 +298,19 @@ class ApiService {
   }
 
 
+
+  static Future<List<SocietyOption>> fetchRegistrationSocieties() async {
+    final response = await _get(
+      Uri.parse(ApiEndpoints.registrationSocieties),
+      headers: _headers(withAuth: false),
+    );
+    final json = _handleResponse(response);
+    final list = json['data'] as List<dynamic>? ?? [];
+    return list
+        .map((e) => SocietyOption.fromJson(Map<String, dynamic>.from(e as Map)))
+        .where((s) => s.id.isNotEmpty)
+        .toList();
+  }
 
   static Future<FlatsHierarchy> fetchRegistrationFlats({String? societyId}) async {
 
@@ -851,27 +845,39 @@ class ApiService {
 
 
   // ==========================================================
-
-  // ACCOUNT DELETION (Google Play Policy Compliance)
-
+  // SESSION LOGOUT & ACCOUNT DELETION
   // ==========================================================
 
+  static Future<void> logoutServerSession() async {
+    try {
+      final token = StorageService.getToken();
+      if (token == null || token.isEmpty) return;
+      await _post(
+        Uri.parse(ApiEndpoints.logout),
+        headers: _headers(),
+        body: jsonEncode({}),
+      );
+    } catch (_) {
+      // Best-effort server revocation; local cleanup still proceeds on logout
+    }
+  }
 
-
-  static Future<bool> deleteAccount() async {
-
+  static Future<bool> deleteAccount({String confirmation = 'DELETE'}) async {
     final response = await _delete(
-
       Uri.parse(ApiEndpoints.deleteAccount),
-
       headers: _headers(),
-
+      body: jsonEncode({'confirmation': confirmation}),
     );
 
     final json = _handleResponse(response);
-
-    return json['success'] == true;
-
+    if (json is Map<String, dynamic> && json['success'] == true) {
+      return true;
+    }
+    throw ApiException(
+      'Unable to confirm account deletion from server.',
+      code: 'DELETION_UNCONFIRMED',
+      statusCode: response.statusCode,
+    );
   }
 
 
@@ -1159,7 +1165,7 @@ class ApiService {
         screenshotFilePath,
       ));
 
-      final streamedResponse = await request.send();
+      final streamedResponse = await request.send().timeout(timeoutDuration);
       final response = await http.Response.fromStream(streamedResponse);
       return _handleResponse(response);
     } else {
@@ -1201,5 +1207,72 @@ class ApiService {
       debugPrint('[MAINTENANCE] Error fetching history: $e');
       return [];
     }
+  }
+
+  // =============================================================
+  // COMMUNITY UGC MODERATION & USER BLOCKING
+  // =============================================================
+
+  static Future<Map<String, dynamic>> reportCommunityContent({
+    required String targetId,
+    String targetType = 'LOST_FOUND',
+    required String reason,
+    String? details,
+  }) async {
+    final response = await _post(
+      Uri.parse(ApiEndpoints.communityReports),
+      headers: _headers(),
+      body: jsonEncode({
+        'targetType': targetType,
+        'targetId': targetId,
+        'reason': reason,
+        if (details != null && details.trim().isNotEmpty) 'details': details.trim(),
+      }),
+    );
+    final json = _handleResponse(response);
+    return (json['data'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+  }
+
+  static Future<void> blockCommunityUser(String targetUserId, {String? reason}) async {
+    final response = await _post(
+      Uri.parse(ApiEndpoints.blockCommunityUser(targetUserId)),
+      headers: _headers(),
+      body: jsonEncode({
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      }),
+    );
+    _handleResponse(response);
+    final updated = {...StorageService.getBlockedUserIds(), targetUserId}.toList();
+    await StorageService.saveBlockedUserIds(updated);
+  }
+
+  static Future<void> unblockCommunityUser(String targetUserId) async {
+    final response = await _delete(
+      Uri.parse(ApiEndpoints.blockCommunityUser(targetUserId)),
+      headers: _headers(),
+    );
+    _handleResponse(response);
+    final updated = StorageService.getBlockedUserIds()
+        .where((id) => id != targetUserId)
+        .toList();
+    await StorageService.saveBlockedUserIds(updated);
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchBlockedCommunityUsers() async {
+    final response = await _get(
+      Uri.parse(ApiEndpoints.blockedCommunityUsers),
+      headers: _headers(),
+    );
+    final json = _handleResponse(response);
+    final list = (json['data'] as List?)
+            ?.map((e) => Map<String, dynamic>.from(e as Map))
+            .toList() ??
+        <Map<String, dynamic>>[];
+    final ids = list
+        .map((e) => e['blockedUserId']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toList();
+    await StorageService.saveBlockedUserIds(ids);
+    return list;
   }
 }

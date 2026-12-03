@@ -5,6 +5,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/utils/haptic_helper.dart';
 import '../../core/widgets/custom_app_bar.dart';
 import '../../core/widgets/primary_button.dart';
+import 'widgets/ugc_moderation_sheets.dart';
 import '../../services/api_service.dart';
 
 class ReportItemScreen extends StatefulWidget {
@@ -26,6 +27,7 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
   DateTime _incidentDate = DateTime.now();
   File? _capturedImage;
   bool _isSubmitting = false;
+  bool _acceptedGuidelines = false;
 
   final ImagePicker _picker = ImagePicker();
 
@@ -106,6 +108,33 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
 
   Future<void> _handleSubmit() async {
     if (!_formKey.currentState!.validate()) return;
+
+    final policyError = validateCommunityPostText(
+      _titleController.text,
+      _descriptionController.text,
+      _locationController.text,
+    );
+    if (policyError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(policyError),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    if (!_acceptedGuidelines) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please confirm you agree to NexGate Community Guidelines before posting.'),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
 
     HapticHelper.mediumImpact();
     setState(() => _isSubmitting = true);
@@ -278,7 +307,11 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
                 hintText: isLost ? 'e.g., Brown leather wallet with Aadhaar' : 'e.g., Set of Honda car keys',
                 prefixIcon: Icons.title_rounded,
                 validator: (val) {
-                  if (val == null || val.trim().isEmpty) return 'Please provide an item title';
+                  final trimmed = val?.trim() ?? '';
+                  if (trimmed.isEmpty) return 'Please provide an item title';
+                  if (trimmed.length < 3 || trimmed.length > 120) {
+                    return 'Title must be between 3 and 120 characters';
+                  }
                   return null;
                 },
               ),
@@ -320,7 +353,11 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
                 hintText: 'e.g., Near pool area, Wing B lift, Basement 2',
                 prefixIcon: Icons.location_on_outlined,
                 validator: (val) {
-                  if (val == null || val.trim().isEmpty) return 'Location is required';
+                  final trimmed = val?.trim() ?? '';
+                  if (trimmed.isEmpty) return 'Location is required';
+                  if (trimmed.length < 2 || trimmed.length > 120) {
+                    return 'Location must be between 2 and 120 characters';
+                  }
                   return null;
                 },
               ),
@@ -365,7 +402,11 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
                 hintText: 'Describe color, brand, specific scratches, unique marks, contents...',
                 maxLines: 4,
                 validator: (val) {
-                  if (val == null || val.trim().isEmpty) return 'Detailed description is required';
+                  final trimmed = val?.trim() ?? '';
+                  if (trimmed.isEmpty) return 'Detailed description is required';
+                  if (trimmed.length < 5 || trimmed.length > 1000) {
+                    return 'Description must be between 5 and 1000 characters';
+                  }
                   return null;
                 },
               ),
@@ -504,7 +545,37 @@ class _ReportItemScreenState extends State<ReportItemScreen> {
                 ),
               ],
 
-              const SizedBox(height: 32),
+              const SizedBox(height: 20),
+
+              // Community Content Guidelines Consent (Guideline 1.2)
+              Material(
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: _acceptedGuidelines ? const Color(0xFF10B981) : AppColors.border,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: CheckboxListTile(
+                  value: _acceptedGuidelines,
+                  onChanged: _isSubmitting
+                      ? null
+                      : (val) => setState(() => _acceptedGuidelines = val ?? false),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  title: const Text(
+                    'I agree to NexGate Community Guidelines',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.primaryText),
+                  ),
+                  subtitle: const Text(
+                    'No abusive, harassing, offensive, scam, or spam content. Violations result in removal and account suspension.',
+                    style: TextStyle(fontSize: 11.5, color: AppColors.secondaryText, height: 1.35),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 24),
 
               // Submit Button
               PrimaryButton(

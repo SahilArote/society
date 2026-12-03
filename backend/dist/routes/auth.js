@@ -8,6 +8,7 @@ const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const uuid_1 = require("uuid");
 const db_1 = require("../database/db");
 const auth_1 = require("../middleware/auth");
+const resident_1 = require("./resident");
 const socketService_1 = require("../services/socketService");
 const mysql_1 = require("../database/mysql");
 const smsService_1 = require("../services/smsService");
@@ -137,23 +138,23 @@ router.post('/resident/send-otp', async (req, res) => {
         console.log(`[AUTH-OTP] SMS Sent to User: "${smsResult.renderedMessage}"`);
         console.log(`[AUTH-OTP] Delivery Status: ${smsResult.success ? 'SENT (MessageId: ' + (smsResult.messageId || 'ok') + ')' : 'FAILED (' + (smsResult.error || 'Unknown error') + ')'}`);
         console.log(`======================================================================\n`);
+        const devExposeOtp = !isProduction;
         return res.json({
             success: true,
             message: 'Verification code sent successfully',
             data: {
                 mobile: cleanMobile,
-                otpTest: otp,
-                devOtpHint: otp,
+                ...(devExposeOtp ? { otpTest: otp, devOtpHint: otp } : {}),
                 smsDelivered: smsResult.success,
                 smsError: smsResult.error || null,
                 smsMessageId: smsResult.messageId || null,
                 template: smsResult.messageTemplate,
-                sentMessage: smsResult.renderedMessage,
+                sentMessage: devExposeOtp ? smsResult.renderedMessage : undefined,
             },
-            otpTest: otp,
+            ...(devExposeOtp ? { otpTest: otp } : {}),
             smsDelivered: smsResult.success,
             smsError: smsResult.error || null,
-            smsMessage: smsResult.renderedMessage,
+            smsMessage: devExposeOtp ? smsResult.renderedMessage : undefined,
         });
     }
     catch (error) {
@@ -425,6 +426,23 @@ router.post('/resident/login', async (req, res) => {
 // =============================================================
 // RESIDENT REGISTRATION FLOW
 // =============================================================
+// GET /api/auth/registration/societies
+router.get('/registration/societies', async (_req, res) => {
+    try {
+        const societies = await (0, db_1.findActiveSocietiesForRegistration)();
+        return res.json({
+            success: true,
+            data: societies,
+        });
+    }
+    catch (error) {
+        console.error('Error fetching active societies:', error);
+        return res.status(500).json({
+            success: false,
+            error: { code: 'SERVER_ERROR', message: 'Failed to load societies list' },
+        });
+    }
+});
 // GET /api/auth/registration/flats
 router.get('/registration/flats', async (req, res) => {
     try {
@@ -1035,13 +1053,38 @@ router.get('/me', auth_1.authenticateToken, (req, res) => {
         data: req.user,
     });
 });
+// POST /api/auth/logout
+// Invalidates issued JWT tokens server-side and cleans device push token if supplied
+router.post('/logout', auth_1.authenticateToken, async (req, res) => {
+    try {
+        const userId = req.user.id;
+        (0, auth_1.revokeUserTokens)(userId);
+        const pool = await (0, mysql_1.getMysqlPool)();
+        if (pool) {
+            await pool.query('UPDATE users SET token_valid_after = DATE_ADD(NOW(), INTERVAL 1 SECOND) WHERE id = ?', [userId]).catch(() => { });
+        }
+        return res.json({
+            success: true,
+            message: 'Session revoked successfully',
+        });
+    }
+    catch (error) {
+        console.error('Error revoking session on logout:', error);
+        return res.status(500).json({
+            success: false,
+            error: { code: 'SERVER_ERROR', message: 'Logout failed' },
+        });
+    }
+});
+// DELETE /api/auth/account (Backward-compatible alias delegating to strict resident account deletion)
+router.delete('/account', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT'), resident_1.handleResidentAccountDeletion);
 // =============================================================
 // WEB ACCOUNT DELETION (Google Play Compliance Webhook/Endpoint)
 // =============================================================
 // POST /api/auth/delete-account-request
 router.post('/delete-account-request', async (req, res) => {
     try {
-        const { mobile, reason, notes } = req.body;
+        const { mobile, reason } = req.body;
         if (!mobile) {
             return res.status(400).json({
                 success: false,
@@ -1055,21 +1098,28 @@ router.post('/delete-account-request', async (req, res) => {
                 error: { code: 'INVALID_INPUT', message: 'Please enter a valid 10-digit mobile number' },
             });
         }
-        console.log(`[Account Deletion] Web deletion request received for mobile: ${cleanMobile}, reason: ${reason || 'N/A'}`);
+        console.log(`[Account Deletion] Web deletion request queued for mobile ending ${cleanMobile.slice(-4)}, reason: ${reason || 'N/A'}`);
         const user = await (0, db_1.findUserByMobile)(cleanMobile);
-        if (!user) {
-            // Return 200 with standard privacy confirmation to prevent user enumeration
-            return res.json({
-                success: true,
-                message: 'If an account associated with this mobile number exists, it has been queued for immediate permanent deletion.',
-            });
+        if (user) {
+            // Queue verification-backed audit log instead of unauthenticated instant account destruction
+            await (0, db_1.createAuditLog)({
+                id: `delreq_${(0, uuid_1.v4)().slice(0, 12)}`,
+                actorId: user.id,
+                actorRole: user.role,
+                societyId: user.societyId || 'soc_greengate',
+                action: 'WEB_ACCOUNT_DELETION_REQUESTED',
+                entityType: 'USER',
+                entityId: user.id,
+                metadata: JSON.stringify({
+                    reason: reason || 'User web deletion form',
+                    requiresVerificationOrInAppDeletion: true,
+                }),
+                ipAddress: req.ip,
+            }).catch(() => { });
         }
-        // Execute comprehensive deletion
-        await (0, db_1.deleteResidentByAdmin)(user.societyId || 'soc_greengate', user.id);
-        console.log(`[Account Deletion] Web deletion successfully processed for user: ${user.id} (${cleanMobile})`);
         return res.json({
             success: true,
-            message: 'Your account and all associated resident records have been permanently purged in accordance with our data safety policy.',
+            message: 'Your deletion request has been logged for verification. For instant deletion, please sign in to the NexGate app and tap Profile -> Delete Account, or contact helpdesk@nex-build.com.',
         });
     }
     catch (error) {

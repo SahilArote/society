@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import multer from 'multer';
-import { authenticateToken, AuthenticatedRequest, authorizeRoles } from '../middleware/auth';
+import { authenticateToken, AuthenticatedRequest, authorizeRoles, requireSocietyId } from '../middleware/auth';
 import { MaintenanceService } from '../modules/maintenance/maintenance.service';
 import { uploadVisitorPhoto } from '../services/photoStorageService';
 import { sendPushToUser } from '../services/pushNotificationService';
@@ -20,10 +20,11 @@ const upload = multer({
  * GET /api/resident/maintenance/current-bill
  * Fetch current maintenance bill, breakdown items, society UPI config, and UTR status
  */
-router.get(['/current-bill', '/resident/current-bill'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+router.get(['/current-bill', '/resident/current-bill'], authenticateToken, authorizeRoles('RESIDENT'), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const societyId = req.user?.societyId || 'soc_greengate';
-    const residentId = req.user?.id || 'res_sahil';
+    const societyId = requireSocietyId(req, res);
+    if (!societyId) return;
+    const residentId = req.user!.id;
     const flatId = req.user?.flatId;
 
     const bill = await MaintenanceService.getResidentCurrentBill(societyId, residentId, flatId);
@@ -45,10 +46,11 @@ router.get(['/current-bill', '/resident/current-bill'], authenticateToken, async
  * GET /api/resident/maintenance/history
  * Fetch past maintenance invoices and payment receipts for the resident flat
  */
-router.get(['/history', '/resident/history'], authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+router.get(['/history', '/resident/history'], authenticateToken, authorizeRoles('RESIDENT'), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const societyId = req.user?.societyId || 'soc_greengate';
-    const residentId = req.user?.id || 'res_sahil';
+    const societyId = requireSocietyId(req, res);
+    if (!societyId) return;
+    const residentId = req.user!.id;
     const flatId = req.user?.flatId;
 
     const history = await MaintenanceService.getResidentHistory(societyId, residentId, flatId);
@@ -73,11 +75,13 @@ router.get(['/history', '/resident/history'], authenticateToken, async (req: Aut
 router.post(
   ['/submit-payment', '/resident/submit-payment'],
   authenticateToken,
+  authorizeRoles('RESIDENT'),
   upload.single('screenshot'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
-      const residentId = req.user?.id || 'res_sahil';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
+      const residentId = req.user!.id;
       const flatId = req.user?.flatId;
       const { invoiceId, utr } = req.body;
 
@@ -133,10 +137,12 @@ router.post(
 router.post(
   ['/cancel-submission', '/resident/cancel-submission'],
   authenticateToken,
+  authorizeRoles('RESIDENT'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
-      const residentId = req.user?.id || 'res_sahil';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
+      const residentId = req.user!.id;
       const { invoiceId } = req.body;
 
       if (!invoiceId) {
@@ -176,7 +182,8 @@ router.get(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const overview = await MaintenanceService.getAdminOverview(societyId);
 
       return res.json({
@@ -203,7 +210,8 @@ router.get(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const statusFilter = req.query.status as string;
 
       const queue = await MaintenanceService.getAdminVerificationQueue(societyId, statusFilter);
@@ -232,7 +240,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const adminId = req.user?.id || 'admin_user';
       const paymentId = req.params.id;
 
@@ -280,7 +289,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const adminId = req.user?.id || 'admin_user';
       const paymentId = req.params.id;
       const { reason } = req.body;
@@ -311,7 +321,8 @@ router.get(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const config = await MaintenanceService.getSocietyUpiConfig(societyId);
 
       return res.json({
@@ -338,7 +349,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { merchantVpa, merchantName, bankName, accountNumber, ifscCode } = req.body;
 
       if (!merchantVpa || !merchantName) {
@@ -380,7 +392,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { targetId, newAmount, breakdown } = req.body;
 
       if (!targetId || newAmount === undefined) {
@@ -421,7 +434,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { targetId } = req.body; // paymentId, invoiceId, or flatId
 
       if (!targetId) {
@@ -457,7 +471,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const pool = await getMysqlPool();
       let sentCount = 0;
 
@@ -505,7 +520,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { flatId } = req.params;
       const pool = await getMysqlPool();
       if (!pool) throw new Error('Database pool unavailable');
@@ -534,7 +550,8 @@ router.post(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const { flatId } = req.params;
       const pool = await getMysqlPool();
       if (!pool) throw new Error('Database pool unavailable');
@@ -573,7 +590,8 @@ router.post(
   upload.single('statement'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       let csvContent = '';
 
       if (req.file) {
@@ -614,7 +632,8 @@ router.get(
   authorizeRoles('ADMIN'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const csv = await MaintenanceService.exportLedgerCsv(societyId);
 
       res.setHeader('Content-Type', 'text/csv');

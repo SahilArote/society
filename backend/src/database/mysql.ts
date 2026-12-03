@@ -178,6 +178,44 @@ export async function runMysqlMigrations() {
     await addCol('societies', 'subscription_expires_at', 'DATETIME DEFAULT NULL');
     await addCol('societies', 'trial_ends_at', 'DATETIME DEFAULT NULL');
     await addCol('societies', 'updated_at', 'DATETIME DEFAULT NULL');
+    await addCol('users', 'deleted_at', 'DATETIME NULL DEFAULT NULL');
+    await addCol('users', 'token_valid_after', 'DATETIME NULL DEFAULT NULL');
+    await addCol('lost_found_items', 'moderation_status', "VARCHAR(20) NOT NULL DEFAULT 'APPROVED'");
+    await addCol('lost_found_items', 'moderation_reason', 'TEXT NULL DEFAULT NULL');
+    await addCol('lost_found_items', 'moderated_by', 'VARCHAR(64) NULL DEFAULT NULL');
+    await addCol('lost_found_items', 'moderated_at', 'DATETIME NULL DEFAULT NULL');
+
+    // Preserve financial ledger rows on resident deletion (detach resident_id -> NULL instead of CASCADE DELETE)
+    try {
+      const [fkRows]: any = await pool.query(
+        `SELECT rc.CONSTRAINT_NAME, rc.DELETE_RULE
+         FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
+         JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+           ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+          AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+          AND rc.TABLE_NAME = kcu.TABLE_NAME
+         WHERE rc.CONSTRAINT_SCHEMA = DATABASE()
+           AND rc.TABLE_NAME = 'maintenance_payments'
+           AND kcu.COLUMN_NAME = 'resident_id'
+           AND kcu.REFERENCED_TABLE_NAME = 'users'`
+      );
+      for (const fk of fkRows || []) {
+        if (String(fk.DELETE_RULE).toUpperCase() !== 'SET NULL') {
+          await pool.query(`ALTER TABLE maintenance_payments DROP FOREIGN KEY \`${fk.CONSTRAINT_NAME}\``);
+        }
+      }
+      await pool.query('ALTER TABLE maintenance_payments MODIFY COLUMN resident_id VARCHAR(64) NULL');
+      const hasSetNull = (fkRows || []).some((fk: any) => String(fk.DELETE_RULE).toUpperCase() === 'SET NULL');
+      if (!hasSetNull) {
+        await pool.query(
+          `ALTER TABLE maintenance_payments
+           ADD CONSTRAINT fk_maint_pay_resident_set_null
+           FOREIGN KEY (resident_id) REFERENCES users(id) ON DELETE SET NULL`
+        );
+      }
+    } catch (e: any) {
+      console.warn('[MySQL] Maintenance payments FK migration notice:', e.message);
+    }
 
     try {
       await pool.query(`ALTER TABLE users MODIFY COLUMN role ENUM('RESIDENT', 'GUARD', 'ADMIN', 'SUPER_ADMIN') NOT NULL`);

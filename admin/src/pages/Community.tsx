@@ -4,7 +4,7 @@ import {
   CalendarDays, Plus, Search, MapPin, Clock, Users,
   Trash2, X, Loader2, AlertCircle, RefreshCw, CheckCircle2,
   Calendar, Check, Image as ImageIcon, CheckCheck,
-  Tag
+  Tag, ShieldAlert, Ban, EyeOff
 } from 'lucide-react';
 import StatCard from '../components/StatCard';
 import {
@@ -14,14 +14,23 @@ import {
   fetchAdminLostFound,
   updateAdminLostFoundStatus,
   deleteAdminLostFound,
+  fetchAdminCommunityReports,
+  resolveAdminCommunityReport,
+  fetchAdminModerationActions,
   type AdminEventItem,
   type AdminLostFoundItem,
+  type AdminContentReport,
+  type AdminModerationAction,
 } from '../services/api';
 
 export default function Community() {
-  const [activeTab, setActiveTab] = useState<'EVENTS' | 'LOST_FOUND'>('EVENTS');
+  const [activeTab, setActiveTab] = useState<'EVENTS' | 'LOST_FOUND' | 'MODERATION'>('EVENTS');
   const [events, setEvents] = useState<AdminEventItem[]>([]);
   const [lostFound, setLostFound] = useState<AdminLostFoundItem[]>([]);
+  const [reports, setReports] = useState<AdminContentReport[]>([]);
+  const [modActions, setModActions] = useState<AdminModerationAction[]>([]);
+  const [reportFilter, setReportFilter] = useState<'PENDING' | 'ALL'>('PENDING');
+  const [busyReportId, setBusyReportId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -72,13 +81,69 @@ export default function Community() {
     }
   };
 
+  const loadModerationQueue = async () => {
+    setIsLoading(true);
+    try {
+      const [repData, actData] = await Promise.all([
+        fetchAdminCommunityReports(reportFilter === 'ALL' ? 'ALL' : 'PENDING'),
+        fetchAdminModerationActions(25),
+      ]);
+      setReports(repData);
+      setModActions(actData);
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message || 'Failed to load moderation queue' });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleResolveReport = async (
+    reportId: string,
+    action: 'DISMISS' | 'REMOVE_CONTENT' | 'SUSPEND_USER'
+  ) => {
+    const label =
+      action === 'SUSPEND_USER'
+        ? 'remove the post AND suspend the offending user'
+        : action === 'REMOVE_CONTENT'
+          ? 'permanently remove this community post'
+          : 'dismiss this report';
+    const notes = window.prompt(`Optional moderator notes to ${label}:`, '');
+    if (notes === null) return;
+
+    setBusyReportId(reportId);
+    try {
+      await resolveAdminCommunityReport(reportId, action, notes.trim() || undefined);
+      setFeedback({
+        type: 'success',
+        text: `Moderation action (${action}) completed successfully.`,
+      });
+      await loadModerationQueue();
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message || 'Failed to execute moderation action' });
+    } finally {
+      setBusyReportId(null);
+    }
+  };
+
+  useEffect(() => {
+    fetchAdminCommunityReports('PENDING')
+      .then(data => {
+        if (activeTab !== 'MODERATION') {
+          setReports(data);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'EVENTS') {
       loadEvents();
-    } else {
+    } else if (activeTab === 'LOST_FOUND') {
       loadLostFound();
+    } else {
+      loadModerationQueue();
     }
-  }, [activeTab, eventFilter, lfType]);
+  }, [activeTab, eventFilter, lfType, reportFilter]);
 
   // Event Handlers
   const handleCreateEvent = async (e: React.FormEvent) => {
@@ -240,6 +305,27 @@ export default function Community() {
         >
           <Tag size={16} />
           Lost & Found Moderation ({lostFound.length})
+        </button>
+
+        <button
+          onClick={() => setActiveTab('MODERATION')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 18px',
+            fontSize: 13,
+            fontWeight: 700,
+            cursor: 'pointer',
+            background: 'transparent',
+            border: 'none',
+            borderBottom: activeTab === 'MODERATION' ? '2px solid var(--accent-light)' : '2px solid transparent',
+            color: activeTab === 'MODERATION' ? 'var(--accent-light)' : 'var(--text-secondary)',
+            transition: 'all 0.15s ease',
+          }}
+        >
+          <ShieldAlert size={16} />
+          Reported Content Queue ({reports.filter(r => r.status === 'PENDING').length})
         </button>
       </div>
 
@@ -723,6 +809,160 @@ export default function Community() {
               </table>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* VIEW 3: UGC REPORTS & MODERATION AUDIT QUEUE             */}
+      {/* ======================================================== */}
+      {activeTab === 'MODERATION' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {(['PENDING', 'ALL'] as const).map(f => (
+                <button
+                  key={f}
+                  onClick={() => setReportFilter(f)}
+                  className={reportFilter === f ? 'btn-primary' : 'btn-secondary'}
+                  style={{ padding: '6px 14px', fontSize: 12 }}
+                >
+                  {f === 'PENDING' ? 'Pending Review' : 'All Reports'}
+                </button>
+              ))}
+            </div>
+            <button onClick={loadModerationQueue} className="btn-icon" title="Refresh Moderation Queue">
+              <RefreshCw size={15} className={isLoading ? 'spin' : ''} />
+            </button>
+          </div>
+
+          <div className="glass-card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div className="table-responsive">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Reported Post</th>
+                    <th>Reason & Context</th>
+                    <th>Reporter / Author</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Moderator Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoading ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)' }}>
+                        <Loader2 size={20} className="spin" style={{ margin: '0 auto 8px' }} />
+                        Loading moderation queue...
+                      </td>
+                    </tr>
+                  ) : reports.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: 36, color: 'var(--text-muted)' }}>
+                        No community content reports found in this filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    reports.map(rep => (
+                      <tr key={rep.id}>
+                        <td style={{ padding: '14px 16px', maxWidth: 260 }}>
+                          <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{rep.postTitle}</div>
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
+                            {rep.postDescription?.slice(0, 110) || '—'}
+                          </div>
+                          <div style={{ marginTop: 6, fontSize: 11, color: 'var(--text-muted)' }}>
+                            Visibility: <strong>{rep.postModerationStatus}</strong>
+                          </div>
+                        </td>
+                        <td style={{ padding: '14px 16px', maxWidth: 220 }}>
+                          <span className="badge badge-danger">{rep.reason}</span>
+                          {rep.details && (
+                            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 6 }}>
+                              {rep.details}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '14px 16px' }}>
+                          <div style={{ fontSize: 12, fontWeight: 600 }}>
+                            Author: {rep.reportedUserName} {rep.reportedUserFlat ? `(${rep.reportedUserFlat})` : ''}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                            Author status: {rep.reportedUserStatus} · Reporter: {rep.reporterName}
+                          </div>
+                        </td>
+                        <td style={{ padding: '14px 16px' }}>
+                          <span className={rep.status === 'PENDING' ? 'badge badge-warning' : 'badge badge-success'}>
+                            {rep.status}
+                          </span>
+                          {rep.resolutionNotes && (
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                              {rep.resolutionNotes}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '14px 16px', textAlign: 'right' }}>
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              disabled={busyReportId === rep.id || rep.status !== 'PENDING'}
+                              onClick={() => handleResolveReport(rep.id, 'DISMISS')}
+                              className="btn-secondary"
+                              style={{ padding: '4px 10px', fontSize: 11, height: 28 }}
+                            >
+                              Dismiss
+                            </button>
+                            <button
+                              disabled={busyReportId === rep.id || rep.status !== 'PENDING'}
+                              onClick={() => handleResolveReport(rep.id, 'REMOVE_CONTENT')}
+                              className="btn-secondary"
+                              style={{ padding: '4px 10px', fontSize: 11, height: 28, color: 'var(--amber)' }}
+                            >
+                              <EyeOff size={12} /> Remove
+                            </button>
+                            <button
+                              disabled={busyReportId === rep.id || rep.status !== 'PENDING'}
+                              onClick={() => handleResolveReport(rep.id, 'SUSPEND_USER')}
+                              className="btn-secondary"
+                              style={{ padding: '4px 10px', fontSize: 11, height: 28, color: 'var(--red)' }}
+                            >
+                              <Ban size={12} /> Suspend User
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {modActions.length > 0 && (
+            <div className="glass-card" style={{ padding: 16 }}>
+              <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700 }}>
+                Recent Moderation Audit Actions
+              </h4>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                {modActions.slice(0, 10).map(act => (
+                  <div
+                    key={act.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      padding: '6px 10px',
+                      background: 'var(--bg-elevated)',
+                      borderRadius: 8,
+                    }}
+                  >
+                    <span>
+                      <strong>{act.action}</strong> on {act.targetType} ({act.targetId}) — {act.reason || 'Policy enforcement'}
+                    </span>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {new Date(act.createdAt).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

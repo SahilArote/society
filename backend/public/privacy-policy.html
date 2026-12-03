@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Privacy Policy | NexGate Resident & Nexguard Applications</title>
   <meta name="description"
-    content="Official Privacy Policy for NexGate Resident App and Nexguard App. Discloses data collection, permissions, camera usage, notifications, security, and account deletion procedures for Google Play Store compliance.">
+    content="Official Privacy Policy for NexGate Resident (iOS &amp; Android) and Nexguard Applications. Discloses data collection, permissions, camera/photo usage, notifications, community UGC moderation, security, and instant in-app account deletion.">
 
   <!-- Google Fonts: Plus Jakarta Sans & Outfit -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -891,13 +891,13 @@
       </div>
       <h1>Privacy Policy</h1>
       <p>
-        This Privacy Policy explains how <strong>Nexbuild Technologies </strong> ("we", "us", or "our")
+        This Privacy Policy explains how <strong>NexBuild Technologies</strong> ("we", "us", or "our")
         collects, uses, processes, stores, and protects personal and operational information when you use our mobile
-        applications published on the Google Play Store.
+        applications published on the Apple App Store and Google Play Store.
       </p>
 
       <div class="app-coverage-pills">
-        <span class="badge badge-resident">App 1: NexGate Resident</span>
+        <span class="badge badge-resident">App 1: NexGate Resident (iOS &amp; Android)</span>
         <span class="badge badge-guard">App 2: NexGuard</span>
         <span class="badge badge-both">Single Unified Policy</span>
       </div>
@@ -907,10 +907,10 @@
           <strong>Effective Date:</strong> September 25, 2026
         </div>
         <div class="meta-item">
-          <strong>Last Updated:</strong> September 27, 2026
+          <strong>Last Updated:</strong> December 1, 2026
         </div>
         <div class="meta-item">
-          <strong>Policy Status:</strong> Production / Google Play Store Ready
+          <strong>Policy Status:</strong> Production / Apple App Store &amp; Google Play Ready
         </div>
       </div>
     </div>
@@ -965,8 +965,8 @@
             personnel.
           </p>
           <p>
-            This Privacy Policy governs your use of our two dedicated Android applications published on the Google Play
-            Store:
+            This Privacy Policy governs your use of our dedicated mobile applications published on the Apple App Store
+            and Google Play Store:
           </p>
           <ul>
             <li><strong>NexGate Resident App</strong> — Designed for apartment owners and tenants residing within a
@@ -999,7 +999,7 @@
                 <span class="badge badge-resident">App 1</span>
                 <span class="app-card-title" style="margin-left: 6px;">NexGate Resident</span>
               </div>
-              <span class="app-card-id">com.greengate.guard.greengate_guard_app and com.nexbuild.nexgate</span>
+              <span class="app-card-id">iOS: com.nexgate.resident · Android: com.nexbuild.nexgate</span>
             </div>
             <p>
               <strong>Primary Purpose:</strong> Serves as the personal residential portal for apartment residents.
@@ -1134,10 +1134,15 @@
               <tbody>
                 <tr>
                   <td><code>android.permission.CAMERA</code></td>
-                  <td><span class="badge badge-both">Not Declared</span></td>
+                  <td><span class="badge badge-resident">Declared (Optional)</span></td>
                   <td><span class="badge badge-guard">Declared</span></td>
-                  <td>Used strictly in the Guard App to capture a front-gate visitor security photograph during
-                    check-in. Audio recording is disabled. Not requested in Resident App.</td>
+                  <td>Used in Guard App for front-gate visitor verification photos, and optionally in Resident App when a resident captures a Community Lost &amp; Found item photograph. Audio recording is never enabled.</td>
+                </tr>
+                <tr>
+                  <td><code>android.permission.READ_MEDIA_IMAGES</code></td>
+                  <td><span class="badge badge-resident">Declared (Optional)</span></td>
+                  <td><span class="badge badge-both">Not Declared</span></td>
+                  <td>Allows residents to optionally attach an existing gallery image when posting a Lost &amp; Found item or submitting a maintenance payment receipt screenshot.</td>
                 </tr>
                 <tr>
                   <td><code>android.permission.POST_NOTIFICATIONS</code></td>
@@ -1311,17 +1316,16 @@
               access.</li>
           </ul>
 
-          <h3>NexGate Resident App (Zero Camera Access)</h3>
+          <h3>NexGate Resident App (User-Initiated Camera &amp; Photo Library Only)</h3>
           <ul>
-            <li>The NexGate Resident App does <strong>NOT</strong> request or require
-              <code>android.permission.CAMERA</code>.
-            </li>
-            <li>Residents cannot take photos through the resident app. Residents only receive and view the visitor
-              security photograph captured by the guard at the entrance gate.</li>
-            <li>The resident app caches visitor photos temporarily in sandboxed app memory using
-              <code>cached_network_image</code> for fast rendering, which is purged in accordance with standard
-              operating system cache management.
-            </li>
+            <li><strong>iOS Permissions (`Info.plist`):</strong> Declares <code>NSCameraUsageDescription</code> and
+              <code>NSPhotoLibraryUsageDescription</code> strictly for user-initiated uploads. Does <strong>NOT</strong>
+              declare or access the microphone (zero audio/video recording) or device location.</li>
+            <li><strong>When Camera / Photos Are Accessed:</strong> Activated only when you explicitly choose to capture
+              or select a photograph for a Community Lost &amp; Found post or attach an optional direct-UPI payment receipt
+              screenshot in Society Maintenance. Photos are never captured in the background.</li>
+            <li><strong>Visitor Security Photographs:</strong> Residents view visitor entrance photographs captured by the
+              on-duty society guard via encrypted HTTPS/TLS (`cached_network_image` local cache).</li>
           </ul>
         </section>
 
@@ -1349,23 +1353,23 @@
             <h2>9. Push Notifications</h2>
           </div>
           <p>
-            The NexGate Resident App requests the <code>android.permission.POST_NOTIFICATIONS</code> permission (on
-            Android 13 and above) to deliver timely gate alerts:
+            The NexGate Resident App requests notification permission (iOS `UNUserNotificationCenter` / APNs and
+            <code>android.permission.POST_NOTIFICATIONS</code> on Android 13+) to deliver timely gate alerts:
           </p>
           <ul>
             <li><strong>Incoming Visitor Approvals:</strong> Real-time alerts when a guest, delivery partner, or cab
               arrives at the security gate, allowing the resident to approve or deny entry immediately.</li>
             <li><strong>Visitor Decision Confirmations:</strong> Confirmation alerts regarding visitor entry or exit
               timestamps.</li>
-            <li><strong>Society Notices:</strong> Important administrative broadcasts or emergency announcements issued
-              by the resident's housing society committee.</li>
+            <li><strong>Society Notices:</strong> Important administrative broadcasts, maintenance reminders, or moderation
+              updates issued by your housing society committee.</li>
           </ul>
           <p>
-            <strong>Push Token Handling:</strong> To deliver these notifications, the resident's device obtains an
-            anonymized Firebase Cloud Messaging (FCM) registration token from Google Play Services. This token is
-            transmitted over HTTPS to our backend and stored in our secure database linked to the resident's user
-            account. It is used solely to route incoming gate alerts to the resident's physical device. You may disable
-            notifications at any time via Android System Settings.
+            <strong>Push Token Handling:</strong> On iOS, push notifications route through Apple Push Notification
+            service (APNs) via Firebase Cloud Messaging (FCM); on Android, notifications route via FCM. Registration tokens
+            are transmitted over HTTPS/TLS to our backend solely to route gate and society alerts to your active session.
+            Tokens are removed upon logout or account deletion. You may disable notifications at any time via iOS or
+            Android System Settings.
           </p>
         </section>
 
@@ -1420,26 +1424,37 @@
               </thead>
               <tbody>
                 <tr>
+                  <td><strong>Apple Push Notification service (APNs)</strong></td>
+                  <td>Apple Inc.</td>
+                  <td>Delivers real-time visitor arrival and society push alerts to resident iOS devices.</td>
+                  <td><a href="https://www.apple.com/legal/privacy/" target="_blank" rel="noopener noreferrer">Apple
+                      Privacy Policy</a></td>
+                </tr>
+                <tr>
                   <td><strong>Firebase Cloud Messaging (FCM)</strong></td>
                   <td>Google LLC</td>
-                  <td>Delivers real-time push notifications (visitor arrivals and society alerts) to resident Android
-                    devices.</td>
+                  <td>Bridges push alert delivery to APNs on iOS and FCM on Android devices.</td>
                   <td><a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google
                       Privacy Policy</a></td>
                 </tr>
                 <tr>
                   <td><strong>Cloudinary</strong></td>
                   <td>Cloudinary Inc.</td>
-                  <td>Secure cloud object storage vault for visitor check-in photos captured by guards over HTTPS.</td>
+                  <td>Secure cloud object storage vault for visitor check-in photos, Lost &amp; Found item photos, and optional maintenance proof screenshots over HTTPS.</td>
                   <td><a href="https://cloudinary.com/privacy" target="_blank" rel="noopener noreferrer">Cloudinary
                       Privacy Policy</a></td>
                 </tr>
                 <tr>
-                  <td><strong>Cloud Hosting & Compute</strong></td>
-                  <td>Amazon Web Services (AWS)</td>
-                  <td>Encrypted backend API execution, relational database (MySQL) storage, and server hosting.</td>
-                  <td><a href="https://aws.amazon.com/privacy/" target="_blank" rel="noopener noreferrer">AWS Privacy
-                      Notice</a></td>
+                  <td><strong>SMS / OTP Delivery Gateway (MSG91 / Fast2SMS)</strong></td>
+                  <td>Configured DLT SMS Provider</td>
+                  <td>Dispatches one-time verification codes (OTP) via SMS during resident sign-in for non-demo mobile numbers.</td>
+                  <td>Operated over HTTPS under Indian DLT &amp; carrier privacy compliance.</td>
+                </tr>
+                <tr>
+                  <td><strong>Backend Hosting &amp; MySQL Database</strong></td>
+                  <td>NexBuild Technologies / Managed Cloud Hosting</td>
+                  <td>Encrypted REST APIs (`https://nexgate.co.in`), Socket.IO real-time updates, and relational MySQL database storage.</td>
+                  <td><a href="https://nexgate.co.in/privacy-policy" target="_blank" rel="noopener noreferrer">NexGate Security Standards</a></td>
                 </tr>
               </tbody>
             </table>
@@ -1508,33 +1523,32 @@
             <h2>14. Account and Data Deletion</h2>
           </div>
           <p>
-            In compliance with Google Play Store User Data policies, we provide transparent mechanisms for users to
-            request the deletion of their accounts and associated personal data.
+            In compliance with Apple App Store Guideline 5.1.1(v) and Google Play User Data policies, we provide
+            immediate in-app permanent account deletion as well as web and support-assisted deletion options.
           </p>
 
-          <h3>In-App Data Management (NexGate Resident App)</h3>
+          <h3>Immediate In-App Account &amp; Data Deletion (NexGate Resident App)</h3>
           <p>
-            Residents can directly delete specific personal records inside the NexGate Resident App without contacting
-            support:
+            Residents can permanently delete their account or individual records directly inside the app at any time:
           </p>
           <ul>
-            <li><strong>Delete Family Members:</strong> Navigate to <em>Profile & Settings → Household Family
-                Members</em> and tap the trash/delete icon next to any registered family member to immediately remove
-              their record from our database.</li>
-            <li><strong>Delete Vehicles:</strong> Navigate to <em>Profile & Settings → Registered Vehicles</em> and tap
-              the delete icon next to any vehicle to immediately unregister that vehicle.</li>
+            <li><strong>Permanent Account Deletion:</strong> Open <em>Profile → Delete Account</em>, review what data will
+              be removed, type <strong>DELETE</strong> to confirm, and tap <strong>Permanently Delete</strong>. Our
+              backend (`DELETE /api/resident/account`) immediately revokes all active authentication tokens, removes your
+              user profile, flat linkage, family members, vehicles, visitor requests/invites, community posts, moderation
+              blocks/reports, and FCM/APNs push tokens within a single database transaction. Financial maintenance invoice
+              and payment ledger rows retained for housing society accounting are anonymized (`resident_id = NULL`).</li>
+            <li><strong>Delete Family Members &amp; Vehicles:</strong> Navigate to <em>Profile → Family Members</em> or
+              <em>Profile → My Vehicles</em> to remove individual household records immediately without deleting your account.</li>
           </ul>
 
           <!-- Visible Account Deletion Request Box -->
           <div class="deletion-action-box">
-            <h3>Request Full Account & Data Deletion</h3>
+            <h3>Web &amp; Support Account Deletion Options</h3>
             <p>
-              Because our platform is tied to physical gated apartment units and community safety records, complete
-              resident account deletion requires verification to maintain accurate building tenancy lists.
-            </p>
-            <p>
-              To request the permanent deletion of your resident account, profile, household records, and associated
-              data, you may submit a request using either of the following methods:
+              If you have already uninstalled the app or no longer have access to your registered phone session, you may
+              initiate deletion via our web portal (<a href="https://nexgate.co.in/delete-account">https://nexgate.co.in/delete-account</a>)
+              or either method below:
             </p>
 
             <ol class="action-step-list">
@@ -1620,7 +1634,10 @@
             <li><strong>Right to Erasure:</strong> You have the right to request deletion of your account and personal
               data as described in Section 14.</li>
             <li><strong>Right to Restrict Notifications:</strong> You can manage or disable push notification
-              permissions at any time through your Android device settings.</li>
+              permissions at any time through your iOS or Android device settings.</li>
+            <li><strong>Community Content Moderation &amp; Blocking:</strong> Residents participating in Community Lost &amp;
+              Found must agree to NexGate Community Guidelines and can report objectionable posts or block abusive users
+              from their feed at any time.</li>
             <li><strong>Right to Withdraw Consent:</strong> Where data processing is based on consent, you may withdraw
               your consent at any time by ceasing use of the application and requesting account deletion.</li>
           </ul>
@@ -1633,7 +1650,7 @@
           </div>
           <p>
             We may periodically update this Privacy Policy to reflect modifications to our applications, changes in
-            legal or regulatory obligations, or updates to Google Play Store developer policies.
+            legal or regulatory obligations, or updates to Apple App Store and Google Play Store developer policies.
           </p>
           <p>
             When revisions occur, the updated policy will be posted on this page with a revised <em>"Last Updated"</em>
@@ -1678,8 +1695,8 @@
         &copy; 2026 NexBuild Technologies. All rights reserved.
       </p>
       <p style="margin-top: 6px; font-size: 0.775rem; color: var(--muted);">
-        This Privacy Policy webpage is designed for compliance with Google Play Store Developer Policies and Data Safety
-        requirements.
+        This Privacy Policy webpage is maintained for compliance with Apple App Store Review Guidelines, Google Play
+        Developer Policies, and platform data safety standards.
       </p>
     </footer>
 

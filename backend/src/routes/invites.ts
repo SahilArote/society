@@ -4,6 +4,7 @@ import {
   AuthenticatedRequest,
   authenticateToken,
   authorizeRoles,
+  requireSocietyId,
 } from '../middleware/auth';
 import {
   findFlatByResidentId,
@@ -45,7 +46,8 @@ router.post(
       }
 
       const residentId = req.user!.id;
-      const societyId = req.user!.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
 
       // Resolve resident's flat
       const flat = await findFlatByResidentId(residentId);
@@ -121,7 +123,8 @@ router.get(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const residentId = req.user!.id;
-      const societyId = req.user!.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
 
       const list = await findInvitesByResident(residentId, societyId);
 
@@ -197,7 +200,8 @@ router.post(
       }
 
       const cleanCode = String(rawCode).trim().replace(/\D/g, '');
-      const societyId = req.user!.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
 
       const invite = await findInviteByCode(societyId, cleanCode);
       if (!invite) {
@@ -291,7 +295,8 @@ router.post(
       }
 
       const cleanCode = String(rawCode).trim().replace(/\D/g, '');
-      const societyId = req.user!.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const guardId = req.user!.id;
       const gateId = reqGateId || req.user!.gateId || 'gate_main';
 

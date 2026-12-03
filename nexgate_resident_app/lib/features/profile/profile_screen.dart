@@ -6,17 +6,27 @@ import '../../core/constants/app_typography.dart';
 import '../../core/utils/haptic_helper.dart';
 import '../../core/widgets/confirmation_dialog.dart';
 import '../../core/widgets/custom_app_bar.dart';
+import '../../services/api_service.dart';
 import '../../services/auth_service.dart';
 import '../auth/login_screen.dart';
 import '../household/family_members_screen.dart';
 import '../household/flat_details_screen.dart';
 import '../household/vehicles_screen.dart';
+import '../community/widgets/ugc_moderation_sheets.dart';
 
 /// Resident Profile & Settings Screen.
-class ProfileScreen extends StatelessWidget {
+class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  bool _isDeletingAccount = false;
+
   Future<void> _handleLogout(BuildContext context) async {
+    if (_isDeletingAccount) return;
     final confirmed = await ConfirmationDialog.show(
       context,
       title: 'Sign Out of NexGate',
@@ -33,6 +43,38 @@ class ProfileScreen extends StatelessWidget {
         MaterialPageRoute(builder: (_) => const LoginScreen()),
         (route) => false,
       );
+    }
+  }
+
+  Future<void> _handleDeleteAccountFlow(BuildContext context) async {
+    if (_isDeletingAccount) return;
+    setState(() => _isDeletingAccount = true);
+
+    try {
+      final deletedSuccessfully = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const _DeleteAccountConfirmationDialog(),
+      );
+
+      if (deletedSuccessfully == true) {
+        await AuthService.completeAccountDeletionCleanup();
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Your account and personal data have been permanently deleted.'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const LoginScreen()),
+          (route) => false,
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isDeletingAccount = false);
+      }
     }
   }
 
@@ -178,15 +220,14 @@ class ProfileScreen extends StatelessWidget {
 
               const SizedBox(height: 24),
 
-              // App Version & Sign Out
+              // App Version, Sign Out & Account Deletion
               Text('SYSTEM', style: AppTypography.sectionHeader),
               const SizedBox(height: 8),
               _buildSettingsGroup([
                 FutureBuilder<String>(
                   future: AppInfoService.getAppVersionString(),
                   builder: (context, snapshot) {
-                    final versionText = snapshot.data ?? 'v1.1.0 (Build 2)';
-
+                    final versionText = snapshot.data ?? 'NexGate Resident';
 
                     return _SettingsTile(
                       icon: Icons.info_outline_rounded,
@@ -199,6 +240,14 @@ class ProfileScreen extends StatelessWidget {
                   },
                 ),
                 _SettingsTile(
+                  icon: Icons.block_rounded,
+                  iconColor: AppColors.secondaryText,
+                  iconBg: AppColors.mainBackground,
+                  title: 'Blocked Community Users',
+                  subtitle: 'Review or unblock neighbors hidden from your feed',
+                  onTap: () => showBlockedUsersSheet(context),
+                ),
+                _SettingsTile(
                   icon: Icons.logout_rounded,
                   iconColor: AppColors.error,
                   iconBg: AppColors.errorBackground,
@@ -206,6 +255,15 @@ class ProfileScreen extends StatelessWidget {
                   subtitle: 'Log out of this resident device',
                   isDestructive: true,
                   onTap: () => _handleLogout(context),
+                ),
+                _SettingsTile(
+                  icon: Icons.delete_forever_rounded,
+                  iconColor: AppColors.error,
+                  iconBg: AppColors.errorBackground,
+                  title: 'Delete Account',
+                  subtitle: 'Permanently delete your resident profile & data',
+                  isDestructive: true,
+                  onTap: () => _handleDeleteAccountFlow(context),
                 ),
               ]),
 
@@ -307,6 +365,191 @@ class _SettingsTile extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _DeleteAccountConfirmationDialog extends StatefulWidget {
+  const _DeleteAccountConfirmationDialog();
+
+  @override
+  State<_DeleteAccountConfirmationDialog> createState() => _DeleteAccountConfirmationDialogState();
+}
+
+class _DeleteAccountConfirmationDialogState extends State<_DeleteAccountConfirmationDialog> {
+  final TextEditingController _confirmController = TextEditingController();
+  bool _isDeleting = false;
+  String? _errorMessage;
+
+  bool get _canConfirm => !_isDeleting && _confirmController.text.trim().toUpperCase() == 'DELETE';
+
+  @override
+  void dispose() {
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitDeletion() async {
+    if (!_canConfirm) return;
+
+    setState(() {
+      _isDeleting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final ok = await ApiService.deleteAccount(confirmation: 'DELETE');
+      if (!mounted) return;
+      if (ok) {
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {
+          _isDeleting = false;
+          _errorMessage = 'Account deletion could not be confirmed by the server.';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isDeleting = false;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_isDeleting,
+      child: AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+        contentPadding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        title: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: AppColors.errorBackground,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.delete_forever_rounded, color: AppColors.error, size: 22),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Delete Account Permanently',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.primaryText,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'This action is permanent and cannot be undone. Deleting your account will permanently erase:',
+                style: TextStyle(fontSize: 13, color: AppColors.secondaryText, height: 1.4),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '• Your resident profile and society flat link\n'
+                '• Household family members and vehicle tags\n'
+                '• Visitor invites, gate approval logs, and Lost & Found posts\n'
+                '• Push notification tokens and active sessions',
+                style: TextStyle(fontSize: 12.5, color: AppColors.primaryText, height: 1.45),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.mainBackground,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: const Text(
+                  'Accounting notice: Paid society maintenance receipts and transaction references remain in anonymized society financial records without your personal profile.',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.secondaryText, height: 1.4),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Type DELETE below to confirm:',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.primaryText),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _confirmController,
+                enabled: !_isDeleting,
+                textCapitalization: TextCapitalization.characters,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: 'DELETE',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: AppColors.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: AppColors.error, width: 1.5),
+                  ),
+                ),
+              ),
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.errorBackground,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.errorBorder),
+                  ),
+                  child: Text(
+                    _errorMessage!,
+                    style: const TextStyle(fontSize: 12, color: AppColors.error, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _isDeleting ? null : () => Navigator.of(context).pop(false),
+            child: const Text('Cancel', style: TextStyle(color: AppColors.secondaryText)),
+          ),
+          ElevatedButton(
+            onPressed: _canConfirm ? _submitDeletion : null,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.error,
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: AppColors.error.withValues(alpha: 0.35),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: _isDeleting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Text(
+                    'Permanently Delete',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+          ),
+        ],
       ),
     );
   }

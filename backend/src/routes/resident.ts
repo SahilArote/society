@@ -8,7 +8,7 @@ import {
   findVehiclesByResident,
   createVehicle,
   deleteVehicle,
-  deleteResidentByAdmin,
+  deleteResidentAccount,
   findSocietyById,
 } from '../database/db';
 import { getMysqlPool } from '../database/mysql';
@@ -245,42 +245,59 @@ router.delete(
 );
 
 // =============================================================
-// IN-APP ACCOUNT DELETION (Google Play Compliance)
+// IN-APP ACCOUNT DELETION (Apple 5.1.1(v) & Google Play Compliance)
 // =============================================================
+// Shared handler used by DELETE /api/resident/account and DELETE /api/auth/account
+export async function handleResidentAccountDeletion(req: AuthenticatedRequest, res: Response) {
+  try {
+    const residentId = req.user!.id;
+    const societyId = req.user!.societyId || undefined;
+
+    if (req.body && req.body.confirmation !== undefined) {
+      const confirm = String(req.body.confirmation).trim().toUpperCase();
+      if (confirm !== 'DELETE') {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'CONFIRMATION_REQUIRED', message: 'Please confirm permanent deletion by typing DELETE.' },
+        });
+      }
+    }
+
+    console.log(`[Account Deletion] In-app request initiated by authenticated resident: ${residentId}`);
+
+    const result = await deleteResidentAccount(residentId, societyId);
+    if (!result.deleted) {
+      const status = result.code === 'FORBIDDEN' || result.code === 'ROLE_RESTRICTED' ? 403 : 404;
+      return res.status(status).json({
+        success: false,
+        error: {
+          code: result.code || 'USER_NOT_FOUND',
+          message: result.message || 'Resident account could not be found or was already deleted',
+        },
+      });
+    }
+
+    console.log(`[Account Deletion] Successfully deleted resident ${residentId}, cleaned PII, and preserved anonymized ledger.`);
+
+    return res.json({
+      success: true,
+      message: 'Your account and associated personal data have been permanently deleted.',
+    });
+  } catch (error: any) {
+    console.error('Error processing in-app account deletion:', error);
+    return res.status(500).json({
+      success: false,
+      error: { code: 'SERVER_ERROR', message: 'Failed to delete account. Please try again or contact administration.' },
+    });
+  }
+}
+
 // DELETE /api/resident/account
 router.delete(
   '/account',
   authenticateToken,
   authorizeRoles('RESIDENT'),
-  async (req: AuthenticatedRequest, res: Response) => {
-    try {
-      const residentId = req.user!.id;
-      const societyId = req.user!.societyId || '';
-
-      console.log(`[Account Deletion] In-app request initiated by resident: ${residentId} (${req.user?.mobile})`);
-
-      const deleted = await deleteResidentByAdmin(societyId, residentId);
-      if (!deleted) {
-        return res.status(404).json({
-          success: false,
-          error: { code: 'USER_NOT_FOUND', message: 'Resident account could not be found or was already deleted' },
-        });
-      }
-
-      console.log(`[Account Deletion] Successfully deleted resident ${residentId} and unlinked flats.`);
-
-      return res.json({
-        success: true,
-        message: 'Your account and all associated resident data have been permanently deleted.',
-      });
-    } catch (error: any) {
-      console.error('Error processing in-app account deletion:', error);
-      return res.status(500).json({
-        success: false,
-        error: { code: 'SERVER_ERROR', message: 'Failed to delete account. Please try again or contact administration.' },
-      });
-    }
-  }
+  handleResidentAccountDeletion
 );
 
 // GET /api/resident/maintenance/info

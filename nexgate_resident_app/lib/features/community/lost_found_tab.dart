@@ -8,6 +8,9 @@ import '../../models/lost_found_model.dart';
 import '../../services/api_service.dart';
 import 'lost_found_detail_screen.dart';
 import 'report_item_screen.dart';
+import '../../services/auth_service.dart';
+import '../../services/storage_service.dart';
+import 'widgets/ugc_moderation_sheets.dart';
 
 class LostFoundTab extends StatefulWidget {
   const LostFoundTab({super.key});
@@ -24,10 +27,12 @@ class _LostFoundTabState extends State<LostFoundTab> {
   bool _isLoading = true;
   String? _errorMessage;
   List<LostFoundModel> _items = [];
+  Set<String> _blockedUserIds = {};
 
   @override
   void initState() {
     super.initState();
+    _blockedUserIds = StorageService.getBlockedUserIds().toSet();
     _loadItems();
   }
 
@@ -53,15 +58,35 @@ class _LostFoundTabState extends State<LostFoundTab> {
       if (_filter == 'FOUND') typeParam = 'FOUND';
       if (_filter == 'RESOLVED') statusParam = 'RESOLVED';
 
+      Set<String> resolvedBlockedIds = StorageService.getBlockedUserIds().toSet();
+      try {
+        final blockedRows = await ApiService.fetchBlockedCommunityUsers();
+        resolvedBlockedIds = blockedRows
+            .map((e) => e['blockedUserId']?.toString() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toSet();
+      } catch (_) {
+        // Fallback to locally cached blocked IDs on offline/mocked scenarios
+        resolvedBlockedIds = StorageService.getBlockedUserIds().toSet();
+      }
+
       final results = await ApiService.fetchLostFoundItems(
         type: typeParam,
         status: statusParam,
         search: _searchQuery,
       );
 
+      final filteredResults = results
+          .where((item) =>
+              !resolvedBlockedIds.contains(item.authorId) &&
+              item.moderationStatus != 'HIDDEN' &&
+              item.moderationStatus != 'REMOVED')
+          .toList();
+
       if (!mounted) return;
       setState(() {
-        _items = results;
+        _blockedUserIds = resolvedBlockedIds;
+        _items = filteredResults;
         _isLoading = false;
       });
     } catch (e) {
@@ -71,6 +96,26 @@ class _LostFoundTabState extends State<LostFoundTab> {
         _isLoading = false;
       });
     }
+  }
+
+  void _applyLocalBlock(String blockedUserId) {
+    setState(() {
+      _blockedUserIds = {..._blockedUserIds, blockedUserId};
+      _items = _items.where((i) => i.authorId != blockedUserId).toList();
+    });
+  }
+
+  Future<void> _openBlockedUsersModal() async {
+    await showBlockedUsersSheet(
+      context,
+      onChanged: () async {
+        if (!mounted) return;
+        setState(() {
+          _blockedUserIds = StorageService.getBlockedUserIds().toSet();
+        });
+        await _loadItems(silent: true);
+      },
+    );
   }
 
   void _onFilterChanged(String filter) {
@@ -183,7 +228,7 @@ class _LostFoundTabState extends State<LostFoundTab> {
             ),
           ),
 
-          // Horizontal Filter Row: All | Lost | Found | Resolved
+          // Horizontal Filter Row: All | Lost | Found | Resolved + Blocked Users shortcut
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
             child: Row(
@@ -196,6 +241,31 @@ class _LostFoundTabState extends State<LostFoundTab> {
                 _buildFilterItem('Found', 'FOUND'),
                 _buildPipeDivider(),
                 _buildFilterItem('Resolved', 'RESOLVED'),
+                if (_blockedUserIds.isNotEmpty) ...[
+                  _buildPipeDivider(),
+                  InkWell(
+                    onTap: _openBlockedUsersModal,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.shield_outlined, size: 14, color: Color(0xFFDC2626)),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Blocked (${_blockedUserIds.length})',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFDC2626),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -321,17 +391,22 @@ class _LostFoundTabState extends State<LostFoundTab> {
   Widget _buildItemCard(LostFoundModel item) {
     final isLost = item.isLost;
     final isResolved = item.isResolved;
+    final currentUserId = AuthService.currentUser.value?.id;
+    final isOwnPost = currentUserId != null && currentUserId == item.authorId;
 
     return InkWell(
       onTap: () async {
         HapticHelper.lightImpact();
-        final updated = await Navigator.of(context).push<bool>(
+        final result = await Navigator.of(context).push<dynamic>(
           MaterialPageRoute(
             builder: (_) => LostFoundDetailScreen(item: item),
           ),
         );
-        if (updated == true) {
+        if (!mounted) return;
+        if (result == true) {
           _loadItems();
+        } else if (result is Map && result['blockedUserId'] != null) {
+          _applyLocalBlock(result['blockedUserId'].toString());
         }
       },
       borderRadius: BorderRadius.circular(16),
@@ -432,6 +507,63 @@ class _LostFoundTabState extends State<LostFoundTab> {
                           color: Color(0xFF94A3B8),
                         ),
                       ),
+                      if (!isOwnPost) ...[
+                        const SizedBox(width: 2),
+                        SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: PopupMenuButton<String>(
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(
+                              Icons.more_vert_rounded,
+                              size: 18,
+                              color: Color(0xFF64748B),
+                            ),
+                            onSelected: (value) async {
+                              if (value == 'report') {
+                                await showReportPostSheet(
+                                  context,
+                                  item,
+                                  onUserBlocked: () async {
+                                    _applyLocalBlock(item.authorId);
+                                  },
+                                );
+                              } else if (value == 'block') {
+                                final blocked = await confirmAndBlockUser(
+                                  context,
+                                  userId: item.authorId,
+                                  userName: item.authorName,
+                                );
+                                if (blocked && mounted) {
+                                  _applyLocalBlock(item.authorId);
+                                }
+                              }
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem<String>(
+                                value: 'report',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.flag_outlined, size: 17, color: Color(0xFFDC2626)),
+                                    SizedBox(width: 8),
+                                    Text('Report Post'),
+                                  ],
+                                ),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'block',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.block_rounded, size: 17, color: Color(0xFFDC2626)),
+                                    SizedBox(width: 8),
+                                    Text('Block User'),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
 

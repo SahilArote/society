@@ -13,11 +13,13 @@ class ApiEndpoints {
   // Auth & Resident Registration
   static String get sendOtp => '$baseUrl/auth/resident/send-otp';
   static String get verifyOtp => '$baseUrl/auth/resident/verify-otp';
+  static String get logout => '$baseUrl/auth/logout';
+  static String get registrationSocieties => '$baseUrl/auth/registration/societies';
   static String get registrationFlats => '$baseUrl/auth/registration/flats';
   static String get registrationStatus => '$baseUrl/auth/registration/status';
   static String get registrationSubmit => '$baseUrl/auth/registration/submit';
   static String get me => '$baseUrl/auth/me';
-  static String get deleteAccount => '$baseUrl/auth/account';
+  static String get deleteAccount => '$baseUrl/resident/account';
 
   // Visitor Requests
   static String get visitorRequests => '$baseUrl/visitor-requests';
@@ -44,6 +46,9 @@ class ApiEndpoints {
   static String get lostFound => '$baseUrl/resident/community/lost-found';
   static String lostFoundDetail(String id) => '$baseUrl/resident/community/lost-found/$id';
   static String lostFoundStatus(String id) => '$baseUrl/resident/community/lost-found/$id/status';
+  static String get communityReports => '$baseUrl/resident/community/reports';
+  static String blockCommunityUser(String userId) => '$baseUrl/resident/community/users/$userId/block';
+  static String get blockedCommunityUsers => '$baseUrl/resident/community/blocked-users';
   static String get events => '$baseUrl/resident/community/events';
   static String eventDetail(String id) => '$baseUrl/resident/community/events/$id';
   static String eventRegister(String id) => '$baseUrl/resident/community/events/$id/register';

@@ -103,3 +103,32 @@ export async function uploadVisitorPhoto(
     }
   }
 }
+
+/**
+ * Best-effort cleanup of stored Cloudinary or local vault photos when deleting resident content.
+ */
+export async function deleteStoredPhotoByUrl(photoUrl?: string | null): Promise<void> {
+  if (!photoUrl || typeof photoUrl !== 'string') return;
+  try {
+    const trimmed = photoUrl.trim();
+    if (!trimmed) return;
+
+    if (trimmed.includes('res.cloudinary.com') && trimmed.includes('/upload/')) {
+      const afterUpload = trimmed.split('/upload/')[1] || '';
+      const withoutVersion = afterUpload.replace(/^v\d+\//, '');
+      const publicId = withoutVersion.replace(/\.[^/.]+$/, '');
+      if (publicId.startsWith('greengate/')) {
+        await cloudinary.uploader.destroy(publicId, { resource_type: 'image' }).catch(() => {});
+      }
+      return;
+    }
+
+    const resolved = path.resolve(trimmed);
+    const resolvedVault = path.resolve(localVaultDir);
+    if (resolved.startsWith(resolvedVault + path.sep) && fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch (err: any) {
+    console.warn('[Storage] Photo cleanup notice:', err?.message || err);
+  }
+}

@@ -33,6 +33,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _mobileController = TextEditingController();
   final TextEditingController _nameController = TextEditingController();
 
+  List<SocietyOption> _societies = [];
+  SocietyOption? _selectedSociety;
   FlatsHierarchy? _hierarchy;
   bool _isLoadingHierarchy = false;
   String? _flatsError;
@@ -57,7 +59,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
 
     _loadExistingPendingRegistration();
-    _loadFlats();
+    _loadSocietiesAndFlats();
 
     // Listen to real-time registration update via Socket
     _socketSub = SocketService.onRegistrationUpdated.listen((data) {
@@ -76,13 +78,58 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
-  Future<void> _loadFlats() async {
+  Future<void> _loadSocietiesAndFlats() async {
+    if (!mounted) return;
     setState(() {
       _isLoadingHierarchy = true;
       _flatsError = null;
     });
     try {
-      final h = await ApiService.fetchRegistrationFlats();
+      List<SocietyOption> societies = [];
+      try {
+        societies = await ApiService.fetchRegistrationSocieties();
+      } catch (e) {
+        debugPrint('[RegisterScreen] Societies lookup notice: $e');
+      }
+      if (!mounted) return;
+
+      SocietyOption? pickedSociety = _selectedSociety;
+      if (societies.isNotEmpty) {
+        pickedSociety = societies.firstWhere(
+          (s) => s.id == _selectedSociety?.id,
+          orElse: () => societies.first,
+        );
+      }
+
+      setState(() {
+        _societies = societies;
+        _selectedSociety = pickedSociety;
+      });
+
+      await _loadFlats(societyId: pickedSociety?.id);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _flatsError = e.toString().replaceFirst('Exception: ', '');
+        _isLoadingHierarchy = false;
+      });
+    }
+  }
+
+  Future<void> _loadFlats({String? societyId}) async {
+    if (!mounted) return;
+    setState(() {
+      _isLoadingHierarchy = true;
+      _flatsError = null;
+      _selectedWing = null;
+      _selectedFloor = null;
+      _selectedFlat = null;
+    });
+    try {
+      final h = await ApiService.fetchRegistrationFlats(
+        societyId: societyId ?? _selectedSociety?.id,
+      );
+      if (!mounted) return;
       setState(() {
         _hierarchy = h;
         if (h.wings.isNotEmpty) {
@@ -95,6 +142,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       });
     } catch (e) {
       debugPrint('[RegisterScreen] Failed to load flats hierarchy: $e');
+      if (!mounted) return;
       setState(() {
         _flatsError = e.toString().replaceFirst('Exception: ', '');
       });
@@ -153,10 +201,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
         floor: _selectedFloor!,
         flatNumber: _selectedFlat!.flatNumber,
         flatId: _selectedFlat!.id,
+        societyId: _selectedSociety?.id,
       );
 
       await StorageService.savePendingRegistration({
         'mobile': _mobileController.text.trim(),
+        'societyId': _selectedSociety?.id,
+        'societyName': _selectedSociety?.name,
         'wing': _selectedWing,
         'floor': _selectedFloor,
         'flatNumber': _selectedFlat!.flatNumber,
@@ -340,7 +391,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               PrimaryButton(
                 label: 'Retry Loading Flats',
                 icon: Icons.refresh_rounded,
-                onPressed: _loadFlats,
+                onPressed: _loadSocietiesAndFlats,
               ),
             ],
           ),
@@ -361,10 +412,52 @@ class _RegisterScreenState extends State<RegisterScreen> {
         Text('Select Your Unit', style: AppTypography.displayMedium),
         const SizedBox(height: 8),
         Text(
-          'Choose your wing, floor, and assigned apartment number.',
+          'Choose your residential society, wing, floor, and flat number.',
           style: AppTypography.bodySmall,
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
+
+        if (_societies.isNotEmpty) ...[
+          Text('Residential Society', style: AppTypography.sectionHeader),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            key: ValueKey('society_${_selectedSociety?.id}'),
+            initialValue: _selectedSociety?.id,
+            isExpanded: true,
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppColors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppColors.border),
+              ),
+            ),
+            items: _societies
+                .map(
+                  (soc) => DropdownMenuItem<String>(
+                    value: soc.id,
+                    child: Text(
+                      soc.displayLabel,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                )
+                .toList(),
+            onChanged: (selectedId) {
+              if (selectedId == null || selectedId == _selectedSociety?.id) return;
+              final picked = _societies.firstWhere((s) => s.id == selectedId);
+              setState(() => _selectedSociety = picked);
+              _loadFlats(societyId: picked.id);
+            },
+          ),
+          const SizedBox(height: 20),
+        ],
 
         // Wing Selector
         Text('Building Wing', style: AppTypography.sectionHeader),
@@ -515,6 +608,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               _buildReviewRow('Resident Name', _nameController.text.trim()),
               const Divider(height: 20),
               _buildReviewRow('Mobile Number', '+91 ${_mobileController.text.trim()}'),
+              if (_selectedSociety != null) ...[
+                const Divider(height: 20),
+                _buildReviewRow('Residential Society', _selectedSociety!.name),
+              ],
               const Divider(height: 20),
               _buildReviewRow('Building Wing', _selectedWing ?? ''),
               const Divider(height: 20),

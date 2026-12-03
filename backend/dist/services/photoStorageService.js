@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.uploadVisitorPhoto = uploadVisitorPhoto;
+exports.deleteStoredPhotoByUrl = deleteStoredPhotoByUrl;
 const cloudinary_1 = require("cloudinary");
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
@@ -89,5 +90,34 @@ async function uploadVisitorPhoto(filePathOrBuffer, originalFilename = 'visitor.
                 mimeType: 'image/jpeg',
             };
         }
+    }
+}
+/**
+ * Best-effort cleanup of stored Cloudinary or local vault photos when deleting resident content.
+ */
+async function deleteStoredPhotoByUrl(photoUrl) {
+    if (!photoUrl || typeof photoUrl !== 'string')
+        return;
+    try {
+        const trimmed = photoUrl.trim();
+        if (!trimmed)
+            return;
+        if (trimmed.includes('res.cloudinary.com') && trimmed.includes('/upload/')) {
+            const afterUpload = trimmed.split('/upload/')[1] || '';
+            const withoutVersion = afterUpload.replace(/^v\d+\//, '');
+            const publicId = withoutVersion.replace(/\.[^/.]+$/, '');
+            if (publicId.startsWith('greengate/')) {
+                await cloudinary_1.v2.uploader.destroy(publicId, { resource_type: 'image' }).catch(() => { });
+            }
+            return;
+        }
+        const resolved = path_1.default.resolve(trimmed);
+        const resolvedVault = path_1.default.resolve(localVaultDir);
+        if (resolved.startsWith(resolvedVault + path_1.default.sep) && fs_1.default.existsSync(resolved)) {
+            fs_1.default.unlinkSync(resolved);
+        }
+    }
+    catch (err) {
+        console.warn('[Storage] Photo cleanup notice:', err?.message || err);
     }
 }

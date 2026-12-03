@@ -23,9 +23,12 @@ import {
   deleteVisitorLogByAdmin,
   deleteFlatByAdmin,
   deleteResidentByAdmin,
+  getAdminContentReports,
+  resolveContentReportByAdmin,
+  getModerationActions,
 } from '../database/db';
 import { getMysqlPool } from '../database/mysql';
-import { authenticateToken, AuthenticatedRequest, authorizeRoles } from '../middleware/auth';
+import { authenticateToken, AuthenticatedRequest, authorizeRoles, requireSocietyId, revokeUserTokens } from '../middleware/auth';
 import { emitRegistrationUpdated } from '../services/socketService';
 import { computeSocietySubscriptionStatus } from '../utils/subscription';
 
@@ -1981,6 +1984,110 @@ router.patch('/settings', authenticateToken, authorizeRoles('ADMIN'), async (req
     });
   }
 });
+
+// =============================================================
+// COMMUNITY UGC MODERATION QUEUE (APPLE GUIDELINE 1.2)
+// =============================================================
+
+// GET /api/admin/community/reports
+router.get(
+  '/community/reports',
+  authenticateToken,
+  authorizeRoles('ADMIN'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
+      const statusFilter = req.query.status ? String(req.query.status) : undefined;
+      const reports = await getAdminContentReports(societyId, statusFilter);
+      return res.json({
+        success: true,
+        data: reports,
+      });
+    } catch (error: any) {
+      console.error('Error fetching community moderation reports:', error);
+      return res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: 'Failed to fetch moderation reports' },
+      });
+    }
+  }
+);
+
+// PATCH /api/admin/community/reports/:id
+router.patch(
+  '/community/reports/:id',
+  authenticateToken,
+  authorizeRoles('ADMIN'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
+      const reportId = req.params.id;
+      const { action, notes } = req.body;
+
+      const result = await resolveContentReportByAdmin({
+        reportId,
+        societyId,
+        adminId: req.user!.id,
+        action,
+        notes,
+      });
+
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({
+          success: false,
+          error: { code: result.code || 'MODERATION_FAILED', message: result.message || 'Failed to resolve report' },
+        });
+      }
+
+      if (result.suspendedUserId) {
+        revokeUserTokens(result.suspendedUserId);
+      }
+
+      return res.json({
+        success: true,
+        message: 'Moderation action applied successfully',
+        data: {
+          reportId,
+          action,
+          suspendedUserId: result.suspendedUserId,
+        },
+      });
+    } catch (error: any) {
+      console.error('Error resolving community moderation report:', error);
+      return res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: 'Failed to resolve moderation report' },
+      });
+    }
+  }
+);
+
+// GET /api/admin/community/moderation-actions
+router.get(
+  '/community/moderation-actions',
+  authenticateToken,
+  authorizeRoles('ADMIN'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
+      const limit = Number(req.query.limit || 50);
+      const actions = await getModerationActions(societyId, limit);
+      return res.json({
+        success: true,
+        data: actions,
+      });
+    } catch (error: any) {
+      console.error('Error fetching moderation action history:', error);
+      return res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: 'Failed to fetch moderation history' },
+      });
+    }
+  }
+);
 
 export default router;
 

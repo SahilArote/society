@@ -12,12 +12,17 @@ const router = (0, express_1.Router)();
 // GET /api/resident/community/lost-found
 router.get('/lost-found', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN', 'GUARD'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const { type, status, search } = req.query;
         const items = await (0, db_1.getLostFoundItems)(societyId, {
             type: type ? String(type) : undefined,
             status: status ? String(status) : undefined,
             search: search ? String(search) : undefined,
+            viewerUserId: req.user.id,
+            viewerRole: req.user.role,
+            includeModerated: String(req.user.role).toUpperCase() === 'ADMIN',
         });
         return res.json({
             success: true,
@@ -35,9 +40,14 @@ router.get('/lost-found', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('
 // GET /api/resident/community/lost-found/:id
 router.get('/lost-found/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN', 'GUARD'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const { id } = req.params;
-        const item = await (0, db_1.getLostFoundItemById)(id, societyId);
+        const item = await (0, db_1.getLostFoundItemById)(id, societyId, {
+            viewerUserId: req.user.id,
+            viewerRole: req.user.role,
+        });
         if (!item) {
             return res.status(404).json({
                 success: false,
@@ -60,7 +70,9 @@ router.get('/lost-found/:id', auth_1.authenticateToken, (0, auth_1.authorizeRole
 // POST /api/resident/community/lost-found (Create item with optional photo upload)
 router.post('/lost-found', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN', 'GUARD'), upload_1.uploadVisitorPhoto.single('image'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const authorId = req.user.id;
         const authorName = req.user.name || 'Resident';
         const authorPhone = req.user.mobile;
@@ -102,6 +114,20 @@ router.post('/lost-found', auth_1.authenticateToken, (0, auth_1.authorizeRoles)(
             return res.status(400).json({
                 success: false,
                 error: { code: 'INVALID_INPUT', message: 'Location is required' },
+            });
+        }
+        const moderationCheck = (0, db_1.validateUgcText)({
+            title: String(title),
+            description: String(description),
+            location: String(location),
+        });
+        if (!moderationCheck.ok) {
+            return res.status(400).json({
+                success: false,
+                error: {
+                    code: moderationCheck.code || 'CONTENT_POLICY_VIOLATION',
+                    message: moderationCheck.message || 'Post violates community content guidelines',
+                },
             });
         }
         let imageUrl = rawImageUrl ? String(rawImageUrl).trim() : undefined;
@@ -147,7 +173,9 @@ router.post('/lost-found', auth_1.authenticateToken, (0, auth_1.authorizeRoles)(
 // PATCH /api/resident/community/lost-found/:id/status (Mark as RESOLVED or CLOSED)
 router.patch('/lost-found/:id/status', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const authorId = req.user.id;
         const isAdmin = req.user.role === 'ADMIN';
         const { id } = req.params;
@@ -181,7 +209,9 @@ router.patch('/lost-found/:id/status', auth_1.authenticateToken, (0, auth_1.auth
 // DELETE /api/resident/community/lost-found/:id
 router.delete('/lost-found/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const authorId = req.user.id;
         const isAdmin = req.user.role === 'ADMIN';
         const { id } = req.params;
@@ -211,7 +241,9 @@ router.delete('/lost-found/:id', auth_1.authenticateToken, (0, auth_1.authorizeR
 // GET /api/resident/community/events (upcoming | past | all)
 router.get('/events', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN', 'GUARD'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const userId = req.user?.id;
         const { filter } = req.query;
         const events = await (0, db_1.getSocietyEvents)(societyId, filter || 'upcoming', userId);
@@ -231,7 +263,9 @@ router.get('/events', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESI
 // GET /api/resident/community/events/:id
 router.get('/events/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN', 'GUARD'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const userId = req.user?.id;
         const { id } = req.params;
         const event = await (0, db_1.getSocietyEventById)(id, societyId, userId);
@@ -257,7 +291,9 @@ router.get('/events/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('
 // POST /api/resident/community/events/:id/register (Register / RSVP)
 router.post('/events/:id/register', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const userId = req.user.id;
         const userName = req.user.name || 'Resident';
         const userPhone = req.user.mobile;
@@ -326,7 +362,9 @@ router.post('/events/:id/cancel', auth_1.authenticateToken, (0, auth_1.authorize
 // POST /api/resident/community/events (Admin creation)
 router.post('/events', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('ADMIN'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const createdBy = req.user.id;
         const { title, description, category, eventDate, endDate, timeStr, venue, organizer, coverImage, capacity } = req.body;
         if (!title || !title.trim()) {
@@ -378,7 +416,9 @@ router.post('/events', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('ADM
 // DELETE /api/resident/community/events/:id (Admin delete event)
 router.delete('/events/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('ADMIN'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const { id } = req.params;
         const deleted = await (0, db_1.deleteSocietyEvent)(id, societyId);
         if (!deleted) {
@@ -397,6 +437,142 @@ router.delete('/events/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles
         return res.status(500).json({
             success: false,
             error: { code: 'SERVER_ERROR', message: 'Failed to delete event' },
+        });
+    }
+});
+// =============================================================
+// COMMUNITY UGC MODERATION & USER BLOCKING (GUIDELINE 1.2)
+// =============================================================
+// POST /api/community/reports (or /api/resident/community/reports)
+router.post('/reports', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'GUARD', 'ADMIN'), async (req, res) => {
+    try {
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
+        const { targetType, targetId, reason, details } = req.body;
+        if (!targetId || !String(targetId).trim()) {
+            return res.status(400).json({
+                success: false,
+                error: { code: 'INVALID_INPUT', message: 'targetId is required' },
+            });
+        }
+        const result = await (0, db_1.createContentReport)({
+            societyId,
+            targetType: (targetType || 'LOST_FOUND'),
+            targetId: String(targetId).trim(),
+            reporterUserId: req.user.id,
+            reason: String(reason || ''),
+            details: details ? String(details) : undefined,
+        });
+        if (!result.success) {
+            return res.status(result.statusCode || 400).json({
+                success: false,
+                error: { code: result.code || 'REPORT_ERROR', message: result.message || 'Unable to submit report' },
+            });
+        }
+        return res.status(201).json({
+            success: true,
+            message: 'Report submitted for moderator review. Thank you for helping keep your community safe.',
+            data: {
+                reportId: result.report?.id,
+                autoHidden: Boolean(result.autoHidden),
+                reportCount: result.reportCount,
+            },
+        });
+    }
+    catch (error) {
+        console.error('[COMMUNITY API] Error submitting content report:', error);
+        return res.status(500).json({
+            success: false,
+            error: { code: 'SERVER_ERROR', message: 'Failed to submit content report' },
+        });
+    }
+});
+// POST /api/community/users/:targetUserId/block
+router.post('/users/:targetUserId/block', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'GUARD', 'ADMIN'), async (req, res) => {
+    try {
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
+        const targetUserId = String(req.params.targetUserId || '').trim();
+        if (!targetUserId) {
+            return res.status(400).json({
+                success: false,
+                error: { code: 'INVALID_INPUT', message: 'Target user ID is required' },
+            });
+        }
+        const result = await (0, db_1.blockResidentUser)({
+            societyId,
+            blockerUserId: req.user.id,
+            blockedUserId: targetUserId,
+            reason: req.body?.reason ? String(req.body.reason) : undefined,
+        });
+        if (!result.success) {
+            return res.status(result.statusCode || 400).json({
+                success: false,
+                error: { code: result.code || 'BLOCK_ERROR', message: result.message || 'Unable to block user' },
+            });
+        }
+        return res.status(201).json({
+            success: true,
+            message: 'User blocked. Their community posts have been removed from your feed and our moderation team has been notified.',
+            data: {
+                blockedUserId: targetUserId,
+                alreadyBlocked: Boolean(result.alreadyBlocked),
+            },
+        });
+    }
+    catch (error) {
+        console.error('[COMMUNITY API] Error blocking user:', error);
+        return res.status(500).json({
+            success: false,
+            error: { code: 'SERVER_ERROR', message: 'Failed to block user' },
+        });
+    }
+});
+// DELETE /api/community/users/:targetUserId/block
+router.delete('/users/:targetUserId/block', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'GUARD', 'ADMIN'), async (req, res) => {
+    try {
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
+        const targetUserId = String(req.params.targetUserId || '').trim();
+        const unblocked = await (0, db_1.unblockResidentUser)({
+            societyId,
+            blockerUserId: req.user.id,
+            blockedUserId: targetUserId,
+        });
+        return res.json({
+            success: true,
+            message: unblocked ? 'User unblocked' : 'User was not blocked',
+            data: { unblocked, targetUserId },
+        });
+    }
+    catch (error) {
+        console.error('[COMMUNITY API] Error unblocking user:', error);
+        return res.status(500).json({
+            success: false,
+            error: { code: 'SERVER_ERROR', message: 'Failed to unblock user' },
+        });
+    }
+});
+// GET /api/community/blocked-users
+router.get('/blocked-users', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'GUARD', 'ADMIN'), async (req, res) => {
+    try {
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
+        const list = await (0, db_1.getBlockedUsersForResident)(req.user.id, societyId);
+        return res.json({
+            success: true,
+            data: list,
+        });
+    }
+    catch (error) {
+        console.error('[COMMUNITY API] Error fetching blocked users:', error);
+        return res.status(500).json({
+            success: false,
+            error: { code: 'SERVER_ERROR', message: 'Failed to fetch blocked users' },
         });
     }
 });

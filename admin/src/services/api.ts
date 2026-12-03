@@ -825,6 +825,80 @@ export async function deleteAdminLostFound(id: string) {
   return true;
 }
 
+export interface AdminContentReport {
+  id: string;
+  societyId: string;
+  targetType: string;
+  targetId: string;
+  reportedUserId: string;
+  reporterId: string;
+  reason: string;
+  details?: string;
+  status: 'PENDING' | 'REVIEWED_DISMISSED' | 'CONTENT_REMOVED' | 'USER_SUSPENDED';
+  resolutionNotes?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  postTitle: string;
+  postDescription: string;
+  postType: string;
+  postImageUrl?: string | null;
+  postModerationStatus: 'APPROVED' | 'HIDDEN' | 'REMOVED';
+  reportedUserName: string;
+  reportedUserFlat: string;
+  reportedUserStatus: string;
+  reporterName: string;
+  reporterFlat?: string;
+}
+
+export interface AdminModerationAction {
+  id: string;
+  societyId: string;
+  reportId?: string;
+  targetType: string;
+  targetId: string;
+  targetUserId?: string;
+  action: string;
+  reason?: string;
+  moderatorId: string;
+  createdAt: string;
+}
+
+export async function fetchAdminCommunityReports(status?: string): Promise<AdminContentReport[]> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await fetchWithAuth(`${API_BASE_URL}/admin/community/reports${query}`);
+  if (!res.ok) {
+    throw new Error('Failed to load content reports');
+  }
+  const json = await res.json();
+  return (json.data || []) as AdminContentReport[];
+}
+
+export async function resolveAdminCommunityReport(
+  reportId: string,
+  action: 'DISMISS' | 'REMOVE_CONTENT' | 'SUSPEND_USER',
+  notes?: string
+) {
+  const res = await fetchWithAuth(`${API_BASE_URL}/admin/community/reports/${reportId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ action, notes }),
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error?.message || 'Failed to resolve moderation report');
+  }
+  return json.data;
+}
+
+export async function fetchAdminModerationActions(limit: number = 50): Promise<AdminModerationAction[]> {
+  const res = await fetchWithAuth(`${API_BASE_URL}/admin/community/moderation-actions?limit=${limit}`);
+  if (!res.ok) {
+    return [];
+  }
+  const json = await res.json();
+  return (json.data || []) as AdminModerationAction[];
+}
+
 // ==========================================
 // MAINTENANCE & DIRECT UPI PAYMENT APIS (₹0 FEE)
 // ==========================================

@@ -1,4 +1,34 @@
 /// Models for society flats hierarchy and resident registration flow.
+class SocietyOption {
+  final String id;
+  final String name;
+  final String? city;
+  final String? state;
+
+  const SocietyOption({
+    required this.id,
+    required this.name,
+    this.city,
+    this.state,
+  });
+
+  String get displayLabel {
+    if (city != null && city!.isNotEmpty) {
+      return '$name ($city)';
+    }
+    return name;
+  }
+
+  factory SocietyOption.fromJson(Map<String, dynamic> json) {
+    return SocietyOption(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'Residential Society',
+      city: json['city']?.toString(),
+      state: json['state']?.toString(),
+    );
+  }
+}
+
 class FlatUnit {
   final String id;
   final String flatNumber;

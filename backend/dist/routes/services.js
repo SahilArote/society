@@ -8,7 +8,9 @@ const router = (0, express_1.Router)();
 // Returns verified society services filtered by type (vendors, utilities, staff), category, and search query
 router.get('/', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN', 'GUARD'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const { type, category, search } = req.query;
         const services = await (0, db_1.getSocietyServices)(societyId, {
             type: type ? String(type) : undefined,
@@ -31,7 +33,9 @@ router.get('/', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT',
 // GET /api/resident/services/:id
 router.get('/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT', 'ADMIN', 'GUARD'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const { id } = req.params;
         const service = await (0, db_1.getSocietyServiceById)(id, societyId);
         if (!service) {
@@ -56,7 +60,9 @@ router.get('/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDEN
 // POST /api/resident/services (Admin / Authorized Creation)
 router.post('/', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('ADMIN'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const { name, category, serviceType, providerName, phone, alternatePhone, address, description, timing, rating, isVerified } = req.body;
         if (!name || !name.trim()) {
             return res.status(400).json({
@@ -107,7 +113,9 @@ router.post('/', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('ADMIN'), 
 // DELETE /api/resident/services/:id (Admin delete service)
 router.delete('/:id', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('ADMIN'), async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_01';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const { id } = req.params;
         const deleted = await (0, db_1.deleteSocietyService)(id, societyId);
         if (!deleted) {

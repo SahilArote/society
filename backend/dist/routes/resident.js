@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.handleResidentAccountDeletion = handleResidentAccountDeletion;
 const express_1 = require("express");
 const auth_1 = require("../middleware/auth");
 const db_1 = require("../database/db");
@@ -187,25 +188,38 @@ router.delete('/vehicles/:id', auth_1.authenticateToken, (0, auth_1.authorizeRol
     }
 });
 // =============================================================
-// IN-APP ACCOUNT DELETION (Google Play Compliance)
+// IN-APP ACCOUNT DELETION (Apple 5.1.1(v) & Google Play Compliance)
 // =============================================================
-// DELETE /api/resident/account
-router.delete('/account', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT'), async (req, res) => {
+// Shared handler used by DELETE /api/resident/account and DELETE /api/auth/account
+async function handleResidentAccountDeletion(req, res) {
     try {
         const residentId = req.user.id;
-        const societyId = req.user.societyId || '';
-        console.log(`[Account Deletion] In-app request initiated by resident: ${residentId} (${req.user?.mobile})`);
-        const deleted = await (0, db_1.deleteResidentByAdmin)(societyId, residentId);
-        if (!deleted) {
-            return res.status(404).json({
+        const societyId = req.user.societyId || undefined;
+        if (req.body && req.body.confirmation !== undefined) {
+            const confirm = String(req.body.confirmation).trim().toUpperCase();
+            if (confirm !== 'DELETE') {
+                return res.status(400).json({
+                    success: false,
+                    error: { code: 'CONFIRMATION_REQUIRED', message: 'Please confirm permanent deletion by typing DELETE.' },
+                });
+            }
+        }
+        console.log(`[Account Deletion] In-app request initiated by authenticated resident: ${residentId}`);
+        const result = await (0, db_1.deleteResidentAccount)(residentId, societyId);
+        if (!result.deleted) {
+            const status = result.code === 'FORBIDDEN' || result.code === 'ROLE_RESTRICTED' ? 403 : 404;
+            return res.status(status).json({
                 success: false,
-                error: { code: 'USER_NOT_FOUND', message: 'Resident account could not be found or was already deleted' },
+                error: {
+                    code: result.code || 'USER_NOT_FOUND',
+                    message: result.message || 'Resident account could not be found or was already deleted',
+                },
             });
         }
-        console.log(`[Account Deletion] Successfully deleted resident ${residentId} and unlinked flats.`);
+        console.log(`[Account Deletion] Successfully deleted resident ${residentId}, cleaned PII, and preserved anonymized ledger.`);
         return res.json({
             success: true,
-            message: 'Your account and all associated resident data have been permanently deleted.',
+            message: 'Your account and associated personal data have been permanently deleted.',
         });
     }
     catch (error) {
@@ -215,7 +229,9 @@ router.delete('/account', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('
             error: { code: 'SERVER_ERROR', message: 'Failed to delete account. Please try again or contact administration.' },
         });
     }
-});
+}
+// DELETE /api/resident/account
+router.delete('/account', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT'), handleResidentAccountDeletion);
 // GET /api/resident/maintenance/info
 // Fetches society UPI payment details & dynamic UPI deep link for in-app integration
 router.get('/maintenance/info', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT'), async (req, res) => {

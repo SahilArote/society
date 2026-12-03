@@ -24,7 +24,9 @@ router.post('/resident', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('R
             });
         }
         const residentId = req.user.id;
-        const societyId = req.user.societyId || 'soc_greengate';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         // Resolve resident's flat
         const flat = await (0, db_1.findFlatByResidentId)(residentId);
         if (!flat) {
@@ -90,7 +92,9 @@ router.post('/resident', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('R
 router.get('/resident', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('RESIDENT'), async (req, res) => {
     try {
         const residentId = req.user.id;
-        const societyId = req.user.societyId || 'soc_greengate';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const list = await (0, db_1.findInvitesByResident)(residentId, societyId);
         return res.json({
             success: true,
@@ -150,7 +154,9 @@ router.post('/guard/lookup', auth_1.authenticateToken, (0, auth_1.authorizeRoles
             });
         }
         const cleanCode = String(rawCode).trim().replace(/\D/g, '');
-        const societyId = req.user.societyId || 'soc_greengate';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const invite = await (0, db_1.findInviteByCode)(societyId, cleanCode);
         if (!invite) {
             return res.status(404).json({
@@ -231,7 +237,9 @@ router.post('/guard/verify', auth_1.authenticateToken, (0, auth_1.authorizeRoles
             });
         }
         const cleanCode = String(rawCode).trim().replace(/\D/g, '');
-        const societyId = req.user.societyId || 'soc_greengate';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const guardId = req.user.id;
         const gateId = reqGateId || req.user.gateId || 'gate_main';
         console.log(`[INVITES] Guard ${guardId} verifying & checking in pass code: "${cleanCode}" at gate: "${gateId}"`);

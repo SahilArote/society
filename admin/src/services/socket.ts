@@ -31,7 +31,10 @@ export function initAdminSocket(
   onActivityEvent?: (event: any) => void,
   onRegistrationEvent?: (event: any) => void
 ) {
-  const token = getAdminToken() || 'backup_admin_token_default';
+  const token = getAdminToken();
+  if (!token) {
+    return null;
+  }
 
   if (socket && socket.connected) {
     if (onActivityEvent) {

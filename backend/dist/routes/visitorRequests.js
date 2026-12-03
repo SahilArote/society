@@ -18,7 +18,6 @@ const upload_1 = require("../middleware/upload");
 const photoStorageService_1 = require("../services/photoStorageService");
 const socketService_1 = require("../services/socketService");
 const pushNotificationService_1 = require("../services/pushNotificationService");
-const mysql_1 = require("../database/mysql");
 const router = (0, express_1.Router)();
 // =============================================================
 // Clean / Normalize wing names (e.g. "Tower B", "Wing TOWER B", "Wing B" -> "Wing B")
@@ -63,29 +62,10 @@ async function generateThumbnail(imageBuffer, visitorId) {
 // =============================================================
 router.get('/directory', auth_1.authenticateToken, async (req, res) => {
     try {
-        const societyId = req.user?.societyId || 'soc_greengate';
-        let flats = await (0, db_1.findFlatsBySociety)(societyId);
-        if (!flats || flats.length === 0) {
-            const pool = await (0, mysql_1.getMysqlPool)();
-            if (pool) {
-                const [rows] = await pool.query(`SELECT f.*, u.name as res_name, u.mobile as res_mobile 
-           FROM flats f 
-           LEFT JOIN users u ON f.resident_id = u.id 
-           ORDER BY f.wing, f.flat_number`);
-                if (rows && rows.length > 0) {
-                    flats = rows.map((r) => ({
-                        id: r.id,
-                        societyId: r.society_id,
-                        flatNumber: r.flat_number,
-                        wing: r.wing,
-                        floor: r.floor,
-                        residentId: r.resident_id,
-                        residentName: r.res_name,
-                        residentMobile: r.res_mobile,
-                    }));
-                }
-            }
-        }
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
+        const flats = await (0, db_1.findFlatsBySociety)(societyId);
         // Group flats by normalized wing
         const wingMap = {};
         for (const f of flats) {
@@ -159,7 +139,9 @@ router.post('/', auth_1.authenticateToken, (0, auth_1.authorizeRoles)('GUARD', '
                 error: { code: 'INVALID_INPUT', message: 'Flat number is required' },
             });
         }
-        const societyId = req.user?.societyId || 'soc_greengate';
+        const societyId = (0, auth_1.requireSocietyId)(req, res);
+        if (!societyId)
+            return;
         const guardId = req.user.id;
         const gateId = req.user.gateId || 'gate_main';
         console.log(`[VISITOR] Creating request for flat: ${flatNumber} ${buildingWing ? `(${buildingWing})` : ''} in society: ${societyId}`);

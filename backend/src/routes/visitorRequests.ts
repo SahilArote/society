@@ -26,7 +26,7 @@ import {
   createNotification,
   createAuditLog,
 } from '../database/db';
-import { authenticateToken, AuthenticatedRequest, authorizeRoles } from '../middleware/auth';
+import { authenticateToken, AuthenticatedRequest, authorizeRoles, requireSocietyId } from '../middleware/auth';
 import { uploadVisitorPhoto, isValidImageBuffer } from '../middleware/upload';
 import { uploadVisitorPhoto as uploadToStorageVault } from '../services/photoStorageService';
 import { emitVisitorCreated, emitVisitorDecision } from '../services/socketService';
@@ -78,31 +78,9 @@ async function generateThumbnail(imageBuffer: Buffer, visitorId: string): Promis
 // =============================================================
 router.get('/directory', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const societyId = req.user?.societyId || 'soc_greengate';
-    let flats = await findFlatsBySociety(societyId);
-    if (!flats || flats.length === 0) {
-      const pool = await getMysqlPool();
-      if (pool) {
-        const [rows]: any = await pool.query(
-          `SELECT f.*, u.name as res_name, u.mobile as res_mobile 
-           FROM flats f 
-           LEFT JOIN users u ON f.resident_id = u.id 
-           ORDER BY f.wing, f.flat_number`
-        );
-        if (rows && rows.length > 0) {
-          flats = rows.map((r: any) => ({
-            id: r.id,
-            societyId: r.society_id,
-            flatNumber: r.flat_number,
-            wing: r.wing,
-            floor: r.floor,
-            residentId: r.resident_id,
-            residentName: r.res_name,
-            residentMobile: r.res_mobile,
-          }));
-        }
-      }
-    }
+    const societyId = requireSocietyId(req, res);
+    if (!societyId) return;
+    const flats = await findFlatsBySociety(societyId);
 
     // Group flats by normalized wing
     const wingMap: Record<string, any[]> = {};
@@ -196,7 +174,8 @@ router.post(
         });
       }
 
-      const societyId = req.user?.societyId || 'soc_greengate';
+      const societyId = requireSocietyId(req, res);
+      if (!societyId) return;
       const guardId = req.user!.id;
       const gateId = req.user!.gateId || 'gate_main';
 

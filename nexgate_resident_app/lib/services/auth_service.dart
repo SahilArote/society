@@ -146,22 +146,26 @@ class AuthService {
 
 
 
-  /// Terminates active session and cleans up push tokens.
-
+  /// Terminates active session, revokes server JWT, and cleans up push tokens.
   static Future<void> logout() async {
-
+    await ApiService.logoutServerSession();
     try {
-
       await NotificationService.unregisterFcmToken();
-
     } catch (_) {}
-
     SocketService.disconnect();
-
     await StorageService.clearSession();
-
     currentUser.value = null;
+  }
 
+  /// Cleans up all local credentials, socket connections, and cached resident
+  /// data strictly after verified backend account deletion.
+  static Future<void> completeAccountDeletionCleanup() async {
+    try {
+      await NotificationService.unregisterFcmToken();
+    } catch (_) {}
+    SocketService.disconnect();
+    await StorageService.clearAllAccountData();
+    currentUser.value = null;
   }
 
 
