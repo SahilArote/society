@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -11,6 +44,7 @@ const community_1 = __importDefault(require("./routes/community"));
 const admin_1 = __importDefault(require("./routes/admin"));
 const services_1 = __importDefault(require("./routes/services"));
 const maintenance_1 = __importDefault(require("./routes/maintenance"));
+const mysqlMod = __importStar(require("./database/mysql"));
 const auth_1 = require("./middleware/auth");
 const JWT_SECRET = process.env.JWT_SECRET || 'greengate_secret_jwt_key_2026_super_secure';
 function signToken(payload) {
@@ -309,6 +343,51 @@ async function runTests() {
         assert_1.default.ok(actions.some(a => a.action === 'SUSPEND_USER'));
         assert_1.default.ok(actions.some(a => a.action === 'USER_BLOCKED'));
         assert_1.default.ok(actions.some(a => a.action === 'AUTO_HIDE_THRESHOLD'));
+        // 7. MySQL Collation Alignment & getAdminContentReports SQL execution regression test
+        const executedSql = [];
+        const tableCollations = {
+            users: 'utf8mb4_0900_ai_ci',
+            lost_found_items: 'utf8mb4_0900_ai_ci',
+            content_reports: 'utf8mb4_unicode_ci',
+            blocked_users: 'utf8mb4_unicode_ci',
+            moderation_actions: 'utf8mb4_unicode_ci',
+        };
+        const fakeMysqlPool = {
+            query: async (sql, params = []) => {
+                const clean = sql.replace(/\s+/g, ' ').trim();
+                executedSql.push(clean);
+                if (clean.includes('FROM INFORMATION_SCHEMA.TABLES')) {
+                    const tbl = params[0] || (clean.includes("TABLE_NAME = 'users'") ? 'users' : '');
+                    return [[{ TABLE_COLLATION: tableCollations[tbl] || 'utf8mb4_0900_ai_ci' }], []];
+                }
+                if (clean.startsWith('ALTER TABLE') && clean.includes('CONVERT TO CHARACTER SET utf8mb4')) {
+                    const m = clean.match(/ALTER TABLE `([^`]+)` .* COLLATE `?([a-zA-Z0-9_]+)`?/);
+                    if (m)
+                        tableCollations[m[1]] = m[2];
+                    return [{ affectedRows: 0 }, []];
+                }
+                if (clean.startsWith('SELECT COUNT(*) as count FROM')) {
+                    return [[{ count: 1 }], []];
+                }
+                if (clean.includes('FROM content_reports r')) {
+                    assert_1.default.ok(!clean.includes('ORDER BY (r.status'), 'Should use standard CASE ordering instead of parenthesized boolean');
+                    assert_1.default.strictEqual(tableCollations.content_reports, 'utf8mb4_0900_ai_ci');
+                    assert_1.default.strictEqual(tableCollations.blocked_users, 'utf8mb4_0900_ai_ci');
+                    return [[], []];
+                }
+                return [[], []];
+            },
+        };
+        const origGetPool = mysqlMod.getMysqlPool;
+        mysqlMod.getMysqlPool = async () => fakeMysqlPool;
+        try {
+            const sqlReports = await (0, db_1.getAdminContentReports)('soc_alpha', 'PENDING');
+            assert_1.default.deepStrictEqual(sqlReports, []);
+            assert_1.default.ok(executedSql.some(q => q.includes('ALTER TABLE `content_reports` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci')), 'Expected mismatched content_reports collation to be aligned cleanly');
+        }
+        finally {
+            mysqlMod.getMysqlPool = origGetPool;
+        }
     }
     finally {
         server.close();

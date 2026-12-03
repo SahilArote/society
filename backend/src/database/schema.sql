@@ -505,7 +505,7 @@ CREATE TABLE IF NOT EXISTS `content_reports` (
   INDEX idx_content_reports_society_status (society_id, status, created_at),
   INDEX idx_content_reports_target (target_type, target_id),
   INDEX idx_content_reports_reporter (reporter_user_id, target_type, target_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `blocked_users` (
   `id` VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -516,7 +516,7 @@ CREATE TABLE IF NOT EXISTS `blocked_users` (
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_blocker_blocked (blocker_user_id, blocked_user_id),
   INDEX idx_blocked_users_society (society_id, blocker_user_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `moderation_actions` (
   `id` VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -530,4 +530,4 @@ CREATE TABLE IF NOT EXISTS `moderation_actions` (
   `moderator_id` VARCHAR(64) NOT NULL,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_moderation_actions_society (society_id, created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

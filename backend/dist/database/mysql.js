@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.APP_REVIEW_DEMO_OTP = exports.APP_REVIEW_DEMO_MOBILE = void 0;
+exports.syncModerationTableCollations = syncModerationTableCollations;
 exports.isMysqlConfigured = isMysqlConfigured;
 exports.getMysqlPool = getMysqlPool;
 exports.runMysqlMigrations = runMysqlMigrations;
@@ -24,6 +25,32 @@ const rawDemoMobile = (process.env.APP_REVIEW_DEMO_MOBILE ?? '9999911111').repla
 exports.APP_REVIEW_DEMO_MOBILE = rawDemoMobile.length === 10 ? rawDemoMobile : '';
 exports.APP_REVIEW_DEMO_OTP = (process.env.APP_REVIEW_DEMO_OTP ?? '123456').trim();
 let connectionPool = null;
+/**
+ * Ensures UGC moderation tables match the base users table collation on MySQL 8
+ * so cross-table JOINs never fail with ER_CANT_AGGREGATE_2COLLATIONS.
+ */
+async function syncModerationTableCollations(pool) {
+    try {
+        const [colRows] = await pool.query(`SELECT TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' LIMIT 1`);
+        const baseCollation = String(colRows?.[0]?.TABLE_COLLATION || '').trim();
+        if (!/^[a-zA-Z0-9_]+$/.test(baseCollation) || !baseCollation.startsWith('utf8mb4')) {
+            return;
+        }
+        for (const tbl of ['content_reports', 'blocked_users', 'moderation_actions', 'lost_found_items']) {
+            const [tRows] = await pool.query(`SELECT TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1`, [tbl]);
+            const curCol = String(tRows?.[0]?.TABLE_COLLATION || '').trim();
+            if (curCol && curCol !== baseCollation) {
+                await pool.query(`ALTER TABLE \`${tbl}\` CONVERT TO CHARACTER SET utf8mb4 COLLATE ${baseCollation}`);
+                console.log(`[MySQL] Aligned collation of ${tbl} (${curCol} -> ${baseCollation})`);
+            }
+        }
+    }
+    catch (e) {
+        console.warn('[MySQL] Collation alignment notice:', e?.message || e);
+    }
+}
 function isMysqlConfigured() {
     return process.env.USE_MYSQL === 'true' || Boolean(process.env.DATABASE_URL) || Boolean(process.env.MYSQL_HOST);
 }
@@ -174,6 +201,16 @@ async function runMysqlMigrations() {
         await addCol('lost_found_items', 'moderation_reason', 'TEXT NULL DEFAULT NULL');
         await addCol('lost_found_items', 'moderated_by', 'VARCHAR(64) NULL DEFAULT NULL');
         await addCol('lost_found_items', 'moderated_at', 'DATETIME NULL DEFAULT NULL');
+        await addCol('content_reports', 'reported_user_id', 'VARCHAR(64) NULL DEFAULT NULL');
+        await addCol('content_reports', 'reporter_user_id', 'VARCHAR(64) NULL DEFAULT NULL');
+        await addCol('content_reports', 'resolution_notes', 'TEXT NULL DEFAULT NULL');
+        await addCol('content_reports', 'reviewed_by', 'VARCHAR(64) NULL DEFAULT NULL');
+        await addCol('content_reports', 'reviewed_at', 'DATETIME NULL DEFAULT NULL');
+        await addCol('blocked_users', 'blocker_user_id', 'VARCHAR(64) NULL DEFAULT NULL');
+        await addCol('blocked_users', 'blocked_user_id', 'VARCHAR(64) NULL DEFAULT NULL');
+        await addCol('blocked_users', 'reason', 'VARCHAR(255) NULL DEFAULT NULL');
+        // Align UGC moderation table collations with users/flats tables (fixes MySQL 8 Illegal mix of collations on JOINs)
+        await syncModerationTableCollations(pool);
         // Preserve financial ledger rows on resident deletion (detach resident_id -> NULL instead of CASCADE DELETE)
         try {
             const [fkRows] = await pool.query(`SELECT rc.CONSTRAINT_NAME, rc.DELETE_RULE

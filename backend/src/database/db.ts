@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import {
   getMysqlPool,
   runMysqlMigrations,
+  syncModerationTableCollations,
   APP_REVIEW_DEMO_MOBILE,
   APP_REVIEW_DEMO_OTP,
 } from './mysql';
@@ -3683,9 +3684,12 @@ let inMemoryLostFound = [...defaultLostFoundSeed];
 let inMemoryEvents = [...defaultEventsSeed];
 let inMemoryEventRegistrations: EventRegistrationRow[] = [];
 
+let communityTablesReadyPool: any = null;
+
 export async function ensureServicesAndCommunityTables(): Promise<void> {
   const pool = await getMysqlPool();
   if (!pool) return;
+  if (communityTablesReadyPool === pool) return;
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`society_services\` (
@@ -3732,10 +3736,10 @@ export async function ensureServicesAndCommunityTables(): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
-    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderation_status VARCHAR(20) NOT NULL DEFAULT 'APPROVED'`).catch(() => {});
-    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderation_reason TEXT NULL DEFAULT NULL`).catch(() => {});
-    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderated_by VARCHAR(64) NULL DEFAULT NULL`).catch(() => {});
-    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderated_at DATETIME NULL DEFAULT NULL`).catch(() => {});
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderation_status VARCHAR(20) NOT NULL DEFAULT 'APPROVED'`).catch(() => { });
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderation_reason TEXT NULL DEFAULT NULL`).catch(() => { });
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderated_by VARCHAR(64) NULL DEFAULT NULL`).catch(() => { });
+    await pool.query(`ALTER TABLE lost_found_items ADD COLUMN moderated_at DATETIME NULL DEFAULT NULL`).catch(() => { });
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`content_reports\` (
@@ -3782,6 +3786,9 @@ export async function ensureServicesAndCommunityTables(): Promise<void> {
         \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
+
+    // Ensure moderation tables match existing users table collation on MySQL 8
+    await syncModerationTableCollations(pool);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`society_events\` (
@@ -3860,6 +3867,7 @@ export async function ensureServicesAndCommunityTables(): Promise<void> {
         );
       }
     }
+    communityTablesReadyPool = pool;
   } catch (err: any) {
     console.error('[DB] Error ensuring services & community tables:', err.message);
   }
@@ -4055,8 +4063,8 @@ export async function getLostFoundItems(
       const blockedSet = new Set(
         params.viewerUserId
           ? inMemoryBlockedUsers
-              .filter(b => b.societyId === societyId && b.blockerId === params.viewerUserId)
-              .map(b => b.blockedUserId)
+            .filter(b => b.societyId === societyId && b.blockerId === params.viewerUserId)
+            .map(b => b.blockedUserId)
           : []
       );
       list = list.filter(i => {
@@ -4948,7 +4956,7 @@ export async function createContentReport(data: {
       `INSERT INTO moderation_actions (id, society_id, report_id, target_type, target_id, target_user_id, action, reason, moderator_id)
        VALUES (?, ?, ?, ?, ?, ?, 'AUTO_HIDE_THRESHOLD', ?, 'system_threshold')`,
       [`mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`, data.societyId, reportId, targetType, data.targetId, post.author_id, autoReason]
-    ).catch(() => {});
+    ).catch(() => { });
     autoHidden = true;
   }
 
@@ -4965,7 +4973,7 @@ export async function createContentReport(data: {
       title: 'Community Content Reported',
       message: `A Lost & Found post was reported for ${normalizedReason}. Please review in Community Moderation.`,
       relatedEntityId: reportId,
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   return {
@@ -5079,7 +5087,7 @@ export async function blockResidentUser(data: {
       `INSERT INTO moderation_actions (id, society_id, target_type, target_id, target_user_id, action, reason, moderator_id)
        VALUES (?, ?, 'USER', ?, ?, 'USER_BLOCKED', ?, ?)`,
       [`mod_${uuidv4().replace(/-/g, '').slice(0, 16)}`, data.societyId, data.blockedUserId, data.blockedUserId, cleanReason || 'Blocked by resident in Community feed', data.blockerUserId]
-    ).catch(() => {});
+    ).catch(() => { });
 
     // Notify society admins so moderation team has visibility into abusive user blocks
     const [adminRows]: any = await pool.query(
@@ -5094,7 +5102,7 @@ export async function blockResidentUser(data: {
         title: 'Resident Blocked a User',
         message: 'A resident blocked another member in the Community feed. Review Community Moderation if needed.',
         relatedEntityId: data.blockedUserId,
-      }).catch(() => {});
+      }).catch(() => { });
     }
   }
 
@@ -5214,7 +5222,7 @@ export async function getAdminContentReports(
     sql += ' AND UPPER(r.status) = ?';
     params.push(normalizedFilter);
   }
-  sql += ' ORDER BY (r.status = \'PENDING\') DESC, r.created_at DESC';
+  sql += ' ORDER BY CASE WHEN UPPER(r.status) = \'PENDING\' THEN 0 ELSE 1 END ASC, r.created_at DESC';
 
   const [rows]: any = await pool.query(sql, params);
   return (rows || []).map((r: any) => ({
@@ -5445,7 +5453,7 @@ export async function resolveContentReportByAdmin(data: {
           cleanNotes ||
           'Your community content violated NexGate Community Guidelines and has been moderated.',
         relatedEntityId: report.target_id,
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return { success: true, suspendedUserId };

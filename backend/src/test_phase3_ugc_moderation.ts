@@ -25,6 +25,7 @@ import communityRoutes from './routes/community';
 import adminRoutes from './routes/admin';
 import servicesRoutes from './routes/services';
 import maintenanceRoutes from './routes/maintenance';
+import * as mysqlMod from './database/mysql';
 import { isUserTokenRevoked, clearRevokedTokensCache } from './middleware/auth';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'greengate_secret_jwt_key_2026_super_secure';
@@ -377,6 +378,56 @@ async function runTests() {
     assert.ok(actions.some(a => a.action === 'SUSPEND_USER'));
     assert.ok(actions.some(a => a.action === 'USER_BLOCKED'));
     assert.ok(actions.some(a => a.action === 'AUTO_HIDE_THRESHOLD'));
+
+    // 7. MySQL Collation Alignment & getAdminContentReports SQL execution regression test
+    const executedSql: string[] = [];
+    const tableCollations: Record<string, string> = {
+      users: 'utf8mb4_0900_ai_ci',
+      lost_found_items: 'utf8mb4_0900_ai_ci',
+      content_reports: 'utf8mb4_unicode_ci',
+      blocked_users: 'utf8mb4_unicode_ci',
+      moderation_actions: 'utf8mb4_unicode_ci',
+    };
+    const fakeMysqlPool: any = {
+      query: async (sql: string, params: any[] = []) => {
+        const clean = sql.replace(/\s+/g, ' ').trim();
+        executedSql.push(clean);
+        if (clean.includes('FROM INFORMATION_SCHEMA.TABLES')) {
+          const tbl = params[0] || (clean.includes("TABLE_NAME = 'users'") ? 'users' : '');
+          return [[{ TABLE_COLLATION: tableCollations[tbl] || 'utf8mb4_0900_ai_ci' }], []];
+        }
+        if (clean.startsWith('ALTER TABLE') && clean.includes('CONVERT TO CHARACTER SET utf8mb4')) {
+          const m = clean.match(/ALTER TABLE `([^`]+)` .* COLLATE `?([a-zA-Z0-9_]+)`?/);
+          if (m) tableCollations[m[1]] = m[2];
+          return [{ affectedRows: 0 }, []];
+        }
+        if (clean.startsWith('SELECT COUNT(*) as count FROM')) {
+          return [[{ count: 1 }], []];
+        }
+        if (clean.includes('FROM content_reports r')) {
+          assert.ok(
+            !clean.includes('ORDER BY (r.status'),
+            'Should use standard CASE ordering instead of parenthesized boolean'
+          );
+          assert.strictEqual(tableCollations.content_reports, 'utf8mb4_0900_ai_ci');
+          assert.strictEqual(tableCollations.blocked_users, 'utf8mb4_0900_ai_ci');
+          return [[], []];
+        }
+        return [[], []];
+      },
+    };
+    const origGetPool = (mysqlMod as any).getMysqlPool;
+    (mysqlMod as any).getMysqlPool = async () => fakeMysqlPool;
+    try {
+      const sqlReports = await getAdminContentReports('soc_alpha', 'PENDING');
+      assert.deepStrictEqual(sqlReports, []);
+      assert.ok(
+        executedSql.some(q => q.includes('ALTER TABLE `content_reports` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci')),
+        'Expected mismatched content_reports collation to be aligned cleanly'
+      );
+    } finally {
+      (mysqlMod as any).getMysqlPool = origGetPool;
+    }
   } finally {
     server.close();
   }

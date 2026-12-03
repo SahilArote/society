@@ -1716,7 +1716,7 @@ router.get('/community/reports', auth_1.authenticateToken, (0, auth_1.authorizeR
         });
     }
     catch (error) {
-        console.error('Error fetching community moderation reports:', error);
+        console.error('Error fetching community moderation reports:', error?.code || '', error?.sqlMessage || error?.message || error);
         return res.status(500).json({
             success: false,
             error: { code: 'SERVER_ERROR', message: 'Failed to fetch moderation reports' },

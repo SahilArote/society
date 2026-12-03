@@ -2841,9 +2841,12 @@ let inMemoryServices = [...defaultServicesSeed];
 let inMemoryLostFound = [...defaultLostFoundSeed];
 let inMemoryEvents = [...defaultEventsSeed];
 let inMemoryEventRegistrations = [];
+let communityTablesReadyPool = null;
 async function ensureServicesAndCommunityTables() {
     const pool = await (0, mysql_1.getMysqlPool)();
     if (!pool)
+        return;
+    if (communityTablesReadyPool === pool)
         return;
     try {
         await pool.query(`
@@ -2936,6 +2939,8 @@ async function ensureServicesAndCommunityTables() {
         \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
+        // Ensure moderation tables match existing users table collation on MySQL 8
+        await (0, mysql_1.syncModerationTableCollations)(pool);
         await pool.query(`
       CREATE TABLE IF NOT EXISTS \`society_events\` (
         \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -3000,6 +3005,7 @@ async function ensureServicesAndCommunityTables() {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [e.id, e.societyId, e.createdBy, e.title, e.description, e.category, new Date(e.eventDate), e.endDate ? new Date(e.endDate) : null, e.timeStr, e.venue, e.organizer, e.coverImage || null, e.capacity, e.registrationCount, e.status]);
             }
         }
+        communityTablesReadyPool = pool;
     }
     catch (err) {
         console.error('[DB] Error ensuring services & community tables:', err.message);
@@ -4080,7 +4086,7 @@ async function getAdminContentReports(societyId, statusFilter) {
         sql += ' AND UPPER(r.status) = ?';
         params.push(normalizedFilter);
     }
-    sql += ' ORDER BY (r.status = \'PENDING\') DESC, r.created_at DESC';
+    sql += ' ORDER BY CASE WHEN UPPER(r.status) = \'PENDING\' THEN 0 ELSE 1 END ASC, r.created_at DESC';
     const [rows] = await pool.query(sql, params);
     return (rows || []).map((r) => ({
         id: r.id,
