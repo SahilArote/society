@@ -13,6 +13,7 @@ class LostFoundModel {
   final DateTime incidentDate;
   final String? imageUrl;
   final String status; // ACTIVE, RESOLVED, CLOSED
+  final String moderationStatus; // APPROVED, HIDDEN, REMOVED
   final DateTime createdAt;
 
   const LostFoundModel({
@@ -30,6 +31,7 @@ class LostFoundModel {
     required this.incidentDate,
     this.imageUrl,
     this.status = 'ACTIVE',
+    this.moderationStatus = 'APPROVED',
     required this.createdAt,
   });
 
@@ -56,6 +58,9 @@ class LostFoundModel {
           : (json['incident_date'] != null ? DateTime.tryParse(json['incident_date'].toString()) ?? DateTime.now() : DateTime.now()),
       imageUrl: json['imageUrl']?.toString() ?? json['image_url']?.toString(),
       status: json['status']?.toString().toUpperCase() ?? 'ACTIVE',
+      moderationStatus: json['moderationStatus']?.toString().toUpperCase() ??
+          json['moderation_status']?.toString().toUpperCase() ??
+          'APPROVED',
       createdAt: json['createdAt'] != null 
           ? DateTime.tryParse(json['createdAt'].toString()) ?? DateTime.now()
           : (json['created_at'] != null ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now() : DateTime.now()),
@@ -77,6 +82,7 @@ class LostFoundModel {
     'incidentDate': incidentDate.toIso8601String(),
     'imageUrl': imageUrl,
     'status': status,
+    'moderationStatus': moderationStatus,
     'createdAt': createdAt.toIso8601String(),
   };
 }

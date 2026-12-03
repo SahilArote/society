@@ -29,13 +29,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>NexGate requires camera access to photograph lost &amp; found items and attach verification photos.</string>
+	<string>NexGate requires camera access so you can take photos of Lost &amp; Found items in your community.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>NexGate requires photo library access to upload photos of items and documents.</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>NexGate requires access to save entry passes and photos to your photo library.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>NexGate requires microphone access when recording video.</string>
+	<string>NexGate requires photo library access so you can upload Lost &amp; Found item photos and optional maintenance payment receipts.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>tel</string>

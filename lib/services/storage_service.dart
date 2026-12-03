@@ -11,6 +11,7 @@ class StorageService {
   static const String _keyUser = 'nexgate_auth_user';
   static const String _keyPendingReg = 'nexgate_pending_registration';
   static const String _keyOnboardingDone = 'nexgate_onboarding_completed';
+  static const String _keyBlockedUserIds = 'nexgate_blocked_user_ids';
 
   static SharedPreferences? _prefs;
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
@@ -110,9 +111,25 @@ class StorageService {
     await _prefs?.setBool(_keyOnboardingDone, value);
   }
 
+  // Blocked Users Local Cache (synced from backend)
+  static Future<void> saveBlockedUserIds(List<String> ids) async {
+    await _prefs?.setStringList(_keyBlockedUserIds, ids.toSet().toList());
+  }
+
+  static List<String> getBlockedUserIds() {
+    return _prefs?.getStringList(_keyBlockedUserIds) ?? const [];
+  }
+
   // Clear Session
   static Future<void> clearSession() async {
     await removeToken();
     await removeUser();
+    await _prefs?.remove(_keyBlockedUserIds);
+  }
+
+  // Clear All Account-Specific Data (used on Account Deletion)
+  static Future<void> clearAllAccountData() async {
+    await clearSession();
+    await removePendingRegistration();
   }
 }
